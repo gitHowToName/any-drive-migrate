@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# 本地运行产物
+*.log
+state.json
+backups/
+*.bak-*
+*.tmp
+_selftest/
+
+# 界面截图与临时素材
+*.png
+*.jpg
+*.jpeg
+*.gif
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
