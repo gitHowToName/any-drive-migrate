@@ -2,9 +2,14 @@
 chcp 65001 >nul
 setlocal
 set "SCRIPT_DIR=%~dp0"
+if defined PYTHONPATH (
+    set "PYTHONPATH=%SCRIPT_DIR%;%PYTHONPATH%"
+) else (
+    set "PYTHONPATH=%SCRIPT_DIR%"
+)
 set "PY="
 
-rem 命令行模式不需要 tkinter；优先 py -3，其次 python
+rem CLI mode does not require tkinter; prefer py -3, then python
 for /f "delims=" %%i in ('py -3 -c "import sys; print(sys.executable)" 2^>nul') do (
     set "PY=%%i"
     goto :found
@@ -14,17 +19,14 @@ for /f "delims=" %%i in ('python -c "import sys; print(sys.executable)" 2^>nul')
     goto :found
 )
 
-echo [ERROR] 未找到 Python 3，请先安装 Python 或确保 py / python 在 PATH 中。
-pause
+echo [ERROR] Python 3 not found. Please install Python or add py/python to PATH.
 exit /b 1
 
 :found
 if not exist "%PY%" (
-    echo [ERROR] 解释器不存在：%PY%
-    pause
+    echo [ERROR] Interpreter not found: %PY%
     exit /b 1
 )
-"%PY%" "%SCRIPT_DIR%cli.py" %*
+"%PY%" "%SCRIPT_DIR%scripts\cli.py" %*
 set "RET=%ERRORLEVEL%"
-if not "%RET%"=="0" pause
 exit /b %RET%
