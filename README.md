@@ -18,14 +18,14 @@
 
 ## 功能特性
 
-- **层叠浏览与体积统计**：默认展示当前一层条目，展开文件夹时按需懒加载下一层；每行显示类型、大小（含子目录递归大小）、创建时间、修改时间与文件数，并带全局时间预算，避免大盘扫描卡死。
+- **层叠浏览与体积统计**：默认展示当前一层条目，展开文件夹时按需懒加载下一层；每行显示类型、大小（含子目录递归大小）、创建时间、修改时间与文件数。统计使用 Win32 `FindFirstFileExW` 高速枚举并 4 线程并行，每个目录独立时间预算；结果严格区分「计算中…」「≥ 下限（统计中）」「无权限」「精确值」四种状态，不把未完成的半截数字或权限拒绝误报成 `0 B`。
 - **多选保持相对层级**：同时勾选多个文件夹或文件，迁移后在目标根目录原样还原相对路径；GUI 实时预览「旧路径 → 新路径」映射和合计体积。
 - **依赖与注册表自动检测**：扫描配置文件、注册表、环境变量、快捷方式中对旧路径的引用，给出命中清单与上下文片段；支持添加额外扫描根目录。
 - **两种引用处理策略**：推荐「统一更改引用」，备选「原位置保留快捷方式 / Junction」；前者可额外开启 Junction 兜底。
 - **安全护栏**：磁盘空间检查、同盘 / 父子路径冲突检查、目标已存在阻断、活跃进程占用预检、复制跳过重解析点、逐文件 SHA256 校验。
 - **状态、回滚与增量同步**：迁移前保存状态与引用快照，支持一键回滚、增量同步与结果校验。
 - **回收站 / 永久清除双模式**：备份清理默认只做预演，必须显式 `--confirm` 且通过备份有效性护栏后才删除；GUI 提供「移入回收站」与「永久删除（立即释放空间，需二次确认）」两种模式，CLI 对应 `--permanent`。
-- **中英双语**：GUI 左下角即时切换语言（默认随系统 UI 语言，也可由 `ANY_DRIVE_MIGRATE_LANG` 指定）；日志、GUI 与 CLI 输出保持同一语言，偏好保存在 `%LOCALAPPDATA%\any-drive-migrate\lang.txt`，不写入项目目录。
+- **中英双语**：GUI 侧栏左下角即时切换语言（默认随系统 UI 语言，也可由 `ANY_DRIVE_MIGRATE_LANG` 指定）；日志、GUI 与 CLI 输出保持同一语言，偏好保存在 `%LOCALAPPDATA%\any-drive-migrate\lang.txt`，不写入项目目录。
 - **GUI + CLI 双入口**：图形界面适合交互操作，命令行适合脚本化与批量处理；全部仅依赖 Python 标准库。
 
 ---
@@ -64,7 +64,7 @@
 | `RUN-GUI.cmd` | 图形界面启动器，自动查找带 tkinter 的 Python |
 | `RUN-CLI.cmd` | 命令行启动器，透传全部参数 |
 | `core/` | 核心引擎：`constants.py`、`models.py`、`paths.py`、`disk_browse.py`、`discovery.py`、`env_process.py`、`links.py`、`refs.py`、`variants.py`、`state.py`、`migrator.py`、`cleanup.py`、`i18n.py` |
-| `gui/` | 图形界面：`app.py`、`i18n.py`、`theme.py`、`statusbar.py`、`actions.py`、`disks.py`、`plans.py`、`utils.py` 与 `views/`（浏览、依赖、日志、校验四个视图） |
+| `gui/` | 图形界面：`app.py`、`sidebar.py`、`i18n.py`、`theme.py`、`statusbar.py`、`actions.py`、`disks.py`、`plans.py`、`utils.py` 与 `views/`（浏览、依赖、日志、校验四个视图） |
 | `scripts/` | 命令行入口：`cli.py`、`cli_commands.py`、`cli_format.py`、`cli_helpers.py`、`i18n_cli.py` |
 | `tools/` | `selftest.py` 沙箱自测、`privacy_check.py` 隐私自检 |
 | `assets/` | 应用图标（`app.ico`、`app.png`） |
@@ -84,7 +84,7 @@
 4. 选择策略（默认「统一更改引用」，可切换为「保留快捷方式 / Junction」），预检通过后开始迁移。
 5. 在「④ 验证 / 回滚 / 清理」中执行校验、增量同步、回滚或备份清理。
 
-左下角「中文 / EN」可随时切换界面与日志语言；运行中按钮自动禁用，避免并发操作破坏状态。
+侧栏左下角「中文 / EN」可随时切换界面与日志语言；运行中按钮自动禁用，避免并发操作破坏状态。侧栏同时显示源盘 / 目标盘使用率概览。
 
 ### 命令行
 
@@ -149,7 +149,7 @@ RUN-CLI.cmd cleanup --confirm --permanent
 4. **冲突阻断**：拒绝父子路径重叠、目标落在源目录内、目标已存在等危险计划；多选按降序 cutover，避免父子项互相覆盖。
 5. **状态与快照**：迁移前记录 `state.json`，保存路径映射、备份位置与引用修改前后 SHA256，供后续校验、增量同步与回滚使用。
 6. **清理多重护栏**：`cleanup` 默认只做预演；必须显式加 `--confirm`，并核对备份目录存在且状态匹配后才允许清理。默认移入回收站；加 `--permanent` 或在 GUI 中选择永久清除时会二次确认并立即释放空间。
-7. **隐私与自测**：发布前运行 `python tools/privacy_check.py`（或 `RUN-CLI.cmd privacy`）检查真实身份信息；`python tools/selftest.py`（或 `RUN-CLI.cmd selftest`）在隔离沙箱中验证 204 项核心、清理与启动器断言，不触碰任何真实数据。
+7. **隐私与自测**：发布前运行 `python tools/privacy_check.py`（或 `RUN-CLI.cmd privacy`）检查真实身份信息；`python tools/selftest.py`（或 `RUN-CLI.cmd selftest`）在隔离沙箱中验证 213 项核心、统计、清理与启动器断言，不触碰任何真实数据。
 
 ---
 
