@@ -7,9 +7,10 @@ if defined PYTHONPATH (
 ) else (
     set "PYTHONPATH=%SCRIPT_DIR%"
 )
+pushd "%SCRIPT_DIR%" || exit /b 1
 set "PY="
 
-rem GUI mode requires tkinter; prefer py -3, then python
+rem Prefer py -3, then python on PATH, then common install locations; tkinter required
 for /f "delims=" %%i in ('py -3 -c "import sys, tkinter; print(sys.executable)" 2^>nul') do (
     set "PY=%%i"
     goto :found
@@ -18,13 +19,33 @@ for /f "delims=" %%i in ('python -c "import sys, tkinter; print(sys.executable)"
     set "PY=%%i"
     goto :found
 )
+for %%p in (
+    "%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+    "C:\Python314\python.exe"
+    "C:\Python313\python.exe"
+    "C:\Python312\python.exe"
+) do (
+    if exist %%p (
+        for /f "delims=" %%i in ('%%p -c "import sys, tkinter; print(sys.executable)" 2^>nul') do (
+            set "PY=%%i"
+            goto :found
+        )
+    )
+)
 
 echo [ERROR] Python 3 with tkinter not found. Please install Python with tcl/tk support.
+pause
+popd
 exit /b 1
 
 :found
 if not exist "%PY%" (
     echo [ERROR] Interpreter not found: %PY%
+    pause
+    popd
     exit /b 1
 )
 rem Prefer pythonw.exe so no console window is shown
@@ -32,4 +53,5 @@ for %%j in ("%PY%") do (
     if exist "%%~dpjpythonw.exe" set "PY=%%~dpjpythonw.exe"
 )
 start "" "%PY%" -m gui
+popd
 exit /b 0
