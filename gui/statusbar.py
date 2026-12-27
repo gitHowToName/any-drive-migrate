@@ -12,8 +12,9 @@ from .utils import core
 
 
 class StatusBar(tk.Frame):
-    def __init__(self, parent: tk.Widget, on_lang: Callable[[str], None]) -> None:
-        super().__init__(parent, bg=theme.BG, height=48)
+    def __init__(self, parent: tk.Widget, on_lang: Callable[[str], None] | None = None) -> None:
+        super().__init__(parent, bg=theme.CARD, height=46,
+                         highlightbackground=theme.BORDER, highlightthickness=1)
         self.pack_propagate(False)
         self.on_lang = on_lang
         self.busy = False
@@ -24,43 +25,27 @@ class StatusBar(tk.Frame):
         self._progress_total: Optional[float] = None
         self._progress_pct: Optional[float] = None
 
-        # 左下角语言切换（运行中禁用）
-        lang_box = tk.Frame(self, bg=theme.BG)
-        lang_box.pack(side="left", padx=(12, 10))
-        self.btn_lang_zh = ttk.Button(
-            lang_box, text=i18n.t("lang_zh"), width=5,
-            command=lambda: self.on_lang("zh"),
-        )
-        self.btn_lang_en = ttk.Button(
-            lang_box, text=i18n.t("lang_en"), width=5,
-            command=lambda: self.on_lang("en"),
-        )
-        self.btn_lang_zh.pack(side="left", padx=(0, 2))
-        self.btn_lang_en.pack(side="left")
-        for btn in (self.btn_lang_zh, self.btn_lang_en):
-            btn.tooltip = i18n.t("lang_tooltip")  # type: ignore[attr-defined]
-
         self.badge = tk.Label(
-            self, text=self._badge_text, bg=theme.BG, fg=theme.ACCENT,
-            font=theme.fnt(9, True), width=14, anchor="w",
+            self, text=self._badge_text, bg=theme.CARD, fg=theme.ACCENT,
+            font=theme.fnt(9, True), width=12, anchor="w",
         )
-        self.badge.pack(side="left", padx=(4, 8))
+        self.badge.pack(side="left", padx=(18, 10))
+
+        self.lbl_status = tk.Label(self, textvariable=self.var_status, bg=theme.CARD,
+                                   fg=theme.TEXT, font=theme.fnt(9), anchor="w")
+        self.lbl_status.pack(side="left", fill="x", expand=True, padx=(0, 12))
 
         self.progress = ttk.Progressbar(self, orient="horizontal",
-                                        mode="determinate", maximum=100, length=190)
-        self.progress.pack(side="left", padx=(0, 10))
+                                        mode="determinate", maximum=100, length=150)
+        self.progress.pack(side="right", padx=(0, 12))
 
-        self.lbl_status = tk.Label(self, textvariable=self.var_status, bg=theme.BG,
-                                   fg=theme.TEXT, font=theme.fnt(9), anchor="w")
-        self.lbl_status.pack(side="left", fill="x", expand=True, padx=(0, 10))
-
-        self.lbl_log = tk.Label(self, bg=theme.BG, fg=theme.MUTED,
+        self.lbl_log = tk.Label(self, bg=theme.CARD, fg=theme.MUTED,
                                 font=theme.fnt(8), anchor="e")
-        self.lbl_log.pack(side="right", padx=(0, 12))
+        self.lbl_log.pack(side="right", padx=(0, 14))
         self.refresh_texts()
 
     def interactive_widgets(self) -> list[tk.Widget]:
-        return [self.btn_lang_zh, self.btn_lang_en]
+        return []
 
     def set_busy(self, busy: bool) -> None:
         self.busy = busy
@@ -70,8 +55,17 @@ class StatusBar(tk.Frame):
 
     def set_status(self, text: str, badge: Optional[str] = None) -> None:
         self.var_status.set(text)
-        self._badge_text = badge if badge is not None else text[:18]
-        self.badge.configure(text=self._badge_text)
+        self._badge_text = badge if badge is not None else text[:12]
+        color = theme.ACCENT
+        if self._badge_text in (i18n.t("badge_error"),):
+            color = theme.RED
+        elif self._badge_text in (i18n.t("badge_busy"),):
+            color = theme.AMBER
+        elif self._badge_text == i18n.t("badge_stats"):
+            color = theme.AMBER
+        elif self._badge_text in (i18n.t("badge_ready"), i18n.t("status_ready")):
+            color = theme.GREEN
+        self.badge.configure(text=self._badge_text, fg=color)
 
     def reset_progress(self) -> None:
         try:
@@ -121,19 +115,13 @@ class StatusBar(tk.Frame):
             self.progress.start(12)
             text = desc
         if text:
-            self.set_status(text, text[:18])
+            badge = i18n.t("badge_busy") if self.busy else i18n.t("badge_stats")
+            self.set_status(text, badge)
 
     def refresh_texts(self) -> None:
-        self.btn_lang_zh.configure(text=i18n.t("lang_zh"))
-        self.btn_lang_en.configure(text=i18n.t("lang_en"))
-        self.btn_lang_zh.tooltip = i18n.t("lang_tooltip")  # type: ignore[attr-defined]
-        self.btn_lang_en.tooltip = i18n.t("lang_tooltip")  # type: ignore[attr-defined]
-        cur = i18n.get_lang()
-        for btn, code in ((self.btn_lang_zh, "zh"), (self.btn_lang_en, "en")):
-            btn.configure(style="Primary.TButton" if cur == code else "TButton")
         log_path = str(getattr(core, "LOG_FILE", "") or "")
-        if len(log_path) > 72:
-            log_path = "…" + log_path[-69:]
+        if len(log_path) > 46:
+            log_path = "…" + log_path[-43:]
         self.lbl_log.configure(text=i18n.t("log_file_fmt", path=log_path))
         # 重新格式化最近一次进度文案
         if self._progress_current is not None and self._progress_total is not None:
