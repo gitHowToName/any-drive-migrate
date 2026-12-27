@@ -249,6 +249,20 @@ _ENTRIES: dict[str, tuple[str, str]] = {
     "dlg_cleanup_final_title": ("最后确认", "Final confirmation"),
     "dlg_cleanup_final_msg": ("再次确认：真的要把旧备份移入回收站吗？\n此操作存在数据丢失风险。",
                               "Confirm again: move old backups to the Recycle Bin?\nThis risks data loss."),
+    "dlg_cleanup_mode_title": ("选择清理方式", "Choose cleanup mode"),
+    "dlg_cleanup_mode_msg": ("是否永久删除旧备份以立即释放磁盘空间？\n\n"
+                            "「是」= 永久清除（不可恢复，需二次确认）\n"
+                            "「否」= 移入回收站（可恢复，但需清空回收站才释放空间）\n"
+                            "「取消」= 暂不清理",
+                            "Permanently delete old backups to free disk space immediately?\n\n"
+                            "Yes = Permanent delete (irreversible, needs a second confirmation)\n"
+                            "No = Move to Recycle Bin (recoverable; space freed only when bin is emptied)\n"
+                            "Cancel = Do not clean up"),
+    "dlg_cleanup_perm_title": ("⚠ 永久删除警告", "⚠ Permanent delete warning"),
+    "dlg_cleanup_perm_msg": ("此操作将直接永久删除受控备份，无法撤销、无法从回收站恢复！\n\n"
+                            "请确认迁移结果已体检通过且不再需要旧备份。确定永久删除吗？",
+                            "This will permanently delete the guarded backups without Recycle Bin recovery!\n\n"
+                            "Make sure verification passed and backups are no longer needed. Delete permanently?"),
     "dlg_preflight_title": ("预检", "Preflight"),
     "dlg_preflight_need": ("请先浏览并勾选要迁移的项目并填写目标目录，再运行预检。",
                            "Browse, check items and enter a target folder before running preflight."),
