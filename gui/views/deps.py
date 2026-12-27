@@ -85,6 +85,9 @@ class DepsView:
 
     def set_scanning(self) -> None:
         self.lbl_summary.configure(text=i18n.t("deps_scanning"))
+        self.dep_tree.delete(*self.dep_tree.get_children())
+        self.dep_tree.insert("", "end", values=(
+            "", "", i18n.t("deps_scanning_placeholder"), ""))
 
     def apply_deps(self, hits: list[Any], error: Optional[str]) -> None:
         self._hits, self._error = list(hits or []), error
@@ -95,6 +98,13 @@ class DepsView:
         if self._error:
             self.lbl_summary.configure(
                 text=i18n.t("deps_failed_fmt", error=self._error))
+            return
+        if not self._hits:
+            self.dep_tree.insert("", "end", values=(
+                "", "", i18n.t("deps_no_hits"), ""))
+            total = 0
+            self.lbl_summary.configure(text=i18n.t(
+                "deps_summary_fmt", groups=0, total=total))
             return
         for hit in self._hits:
             self.dep_tree.insert("", "end", values=(
