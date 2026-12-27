@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+import zlib
 from tkinter import ttk
 from typing import Any, Optional
 
@@ -12,13 +13,13 @@ from .. import i18n, theme
 from ..utils import core, fmt_size, fmt_time, norm_path
 
 HEADINGS = (
-    ("check", "col_check", 58, "center", False),
-    ("name", "col_name", 235, "w", True),
-    ("type", "col_type", 66, "center", False),
-    ("size", "col_size", 110, "e", False),
-    ("created", "col_created", 195, "center", False),
-    ("modified", "col_modified", 195, "center", False),
-    ("file_count", "col_file_count", 80, "e", False),
+    ("check", "col_check", 68, "center", False),
+    ("name", "col_name", 325, "w", True),
+    ("type", "col_type", 76, "center", False),
+    ("size", "col_size", 105, "e", False),
+    ("created", "col_created", 190, "center", False),
+    ("modified", "col_modified", 190, "center", False),
+    ("file_count", "col_file_count", 76, "e", False),
 )
 
 
@@ -36,6 +37,14 @@ class EntryTree:
         self.widget.heading("#0", text="")
         for key, _k, width, anchor, stretch in HEADINGS:
             self.widget.column(key, width=width, anchor=anchor, stretch=stretch)
+        self.widget.tag_configure("even", background=theme.CARD)
+        self.widget.tag_configure("odd", background=theme.ROW_ODD)
+        self.widget.tag_configure("pending", foreground=theme.MUTED,
+                                  background=theme.ROW_PENDING)
+        self.widget.tag_configure("denied", foreground=theme.RED,
+                                  background=theme.ROW_DENIED)
+        self.widget.tag_configure("partial", foreground="#B45309",
+                                  background=theme.ROW_PARTIAL)
         self.widget.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.widget.yview)
         self.widget.configure(yscrollcommand=scroll.set)
@@ -47,14 +56,32 @@ class EntryTree:
         self.widget.bind("<Return>", self._on_key)
         self.refresh_headings()
 
+    def _row_tag(self, entry: Any) -> str:
+        if getattr(entry, "stats_pending", False):
+            return "pending"
+        if getattr(entry, "access_denied", False):
+            return "denied"
+        if getattr(entry, "size_partial", False):
+            return "partial"
+        return "even" if zlib.crc32(entry.path.encode("utf-8", "ignore")) % 2 == 0 else "odd"
+
     def _row_values(self, entry: Any, iid: str) -> tuple[str, ...]:
         checked = i18n.t("checked_mark" if iid in self.app.checked
                          else "unchecked_mark")
         pending = bool(getattr(entry, "stats_pending", False))
+        denied = bool(getattr(entry, "access_denied", False))
+        partial = bool(getattr(entry, "size_partial", False))
         size_text = (i18n.t("loading") if pending
-                     else fmt_size(entry.size, bool(getattr(entry, "size_partial", False))))
-        count_text = ((i18n.t("loading") if pending else str(entry.file_count))
-                      if entry.is_dir else i18n.t("dash"))
+                     else fmt_size(entry.size, partial, denied=denied))
+        if entry.is_dir:
+            if pending:
+                count_text = i18n.t("loading")
+            elif denied:
+                count_text = i18n.t("dash")
+            else:
+                count_text = ("≥ " if partial else "") + str(entry.file_count)
+        else:
+            count_text = i18n.t("dash")
         return (
             checked, entry.name,
             i18n.t("type_dir" if entry.is_dir else "type_file"),
@@ -64,8 +91,9 @@ class EntryTree:
         )
 
     def update_entry_stats(self, gen: int, iid: str, size: int,
-                           count: int, partial: bool) -> None:
-        """后台逐目录统计完成后，只刷新对应行的大小与文件数。"""
+                           count: int, partial: bool,
+                           denied: bool = False) -> None:
+        """后台逐目录统计完成后，只刷新对应行的大小、文件数与状态标签。"""
         if gen != self.app.gen:
             return
         entry = self.app.entries.get(iid)
@@ -74,18 +102,20 @@ class EntryTree:
         entry.size = int(size)
         entry.file_count = int(count)
         entry.size_partial = bool(partial)
+        entry.access_denied = bool(denied)
         entry.stats_pending = False
         if self.widget.exists(iid):
             values = list(self.widget.item(iid, "values"))
             updated = self._row_values(entry, iid)
             values[3:7] = updated[3:7]
-            self.widget.item(iid, values=values)
+            self.widget.item(iid, values=values, tags=(self._row_tag(entry),))
 
     def _insert(self, parent: str, entry: Any) -> str:
         iid = norm_path(entry.path)
         self.app.entries[iid] = entry
         self.widget.insert(parent, "end", iid=iid,
-                           values=self._row_values(entry, iid), open=False)
+                           values=self._row_values(entry, iid),
+                           tags=(self._row_tag(entry),), open=False)
         if entry.is_dir:
             self.widget.insert(iid, "end", iid=f"{iid}::__loading__",
                                values=("", i18n.t("loading"), "", "", "", "", ""))
@@ -152,15 +182,17 @@ class EntryTree:
 
         def worker() -> None:
             try:
-                # 先秒出一层列表，随后逐目录后台统计，避免一个慢目录拖累整层显示
+                # 先秒出一层列表，随后并行逐目录统计，避免一个慢目录拖累整层显示
                 children = core.list_entries(path, with_stats=False)
                 self.app._post("children", gen, iid, children, None)
-                for child in children:
-                    if child.is_dir:
-                        size, count, partial = core._walk_dir_stats(
-                            child.path, max_seconds=8.0)
-                        self.app._post("entry_stats", gen, norm_path(child.path),
-                                       size, count, partial)
+                dirs = [child.path for child in children if child.is_dir]
+
+                def on_result(full_path: str, size: int, count: int,
+                              partial: bool, denied: bool) -> None:
+                    self.app._post("entry_stats", gen, norm_path(full_path),
+                                   size, count, partial, denied)
+
+                core.stats_batch(dirs, on_result=on_result)
             except Exception as exc:
                 self.app._post("children", gen, iid, [], str(exc))
                 self.app._log(i18n.t("log_children_fail", error=exc), "error")
@@ -259,10 +291,16 @@ class EntryTree:
                 arrow="↓" if self.app.sort_desc else "↑"))
 
     def refresh_summaries(self, lbl_scan: tk.Widget) -> None:
-        lbl_scan.configure(text=i18n.t(
-            "scan_summary_top_fmt",
-            count=len(self.widget.get_children("")),
-            checked=len(self.app.checked)))
+        count = len(self.widget.get_children(""))
+        checked = len(self.app.checked)
+        pending = sum(1 for entry in self.app.entries.values()
+                      if getattr(entry, "stats_pending", False))
+        if pending == 0 and any(e.is_dir for e in self.app.entries.values()):
+            lbl_scan.configure(text=i18n.t(
+                "scan_stats_done_fmt", count=count, checked=checked))
+        else:
+            lbl_scan.configure(text=i18n.t(
+                "scan_summary_top_fmt", count=count, checked=checked))
 
     def refresh_items_texts(self) -> None:
         for iid, entry in self.app.entries.items():
@@ -270,7 +308,7 @@ class EntryTree:
                 fresh = self._row_values(entry, iid)
                 values = list(self.widget.item(iid, "values"))
                 values[:] = list(fresh)
-                self.widget.item(iid, values=values)
+                self.widget.item(iid, values=values, tags=(self._row_tag(entry),))
         stack = list(self.widget.get_children(""))
         while stack:
             iid = stack.pop(0)
