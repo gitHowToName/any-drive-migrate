@@ -836,6 +836,31 @@ def test_end_to_end_migration(sandbox: Path) -> None:
              "回滚保留目标副本，避免数据丢失")
 
 
+def test_launchers() -> None:
+    """启动器必须是 CRLF + 纯 ASCII，且 -m gui 必须有包入口。"""
+    SUITE.begin("启动器格式 / Launcher format")
+    for name in ("RUN-GUI.cmd", "RUN-CLI.cmd"):
+        path = PROJECT_ROOT / name
+        SUITE.check(path.is_file(), f"{name} 存在")
+        if not path.is_file():
+            continue
+        raw = path.read_bytes()
+        try:
+            raw.decode("ascii")
+            ascii_ok = True
+        except UnicodeDecodeError:
+            ascii_ok = False
+        SUITE.check(ascii_ok, f"{name} 仅含 ASCII 字符")
+        bare_lf = raw.count(b"\n") - raw.count(b"\r\n")
+        SUITE.eq(bare_lf, 0, f"{name} 全部使用 CRLF 换行")
+        SUITE.check(b"@echo off" in raw, f"{name} 含批处理头")
+    gui_main = PROJECT_ROOT / "gui" / "__main__.py"
+    SUITE.check(gui_main.is_file(), "gui/__main__.py 包入口存在")
+    gui_cmd = (PROJECT_ROOT / "RUN-GUI.cmd").read_bytes()
+    SUITE.check(b"-m gui" in gui_cmd, "RUN-GUI.cmd 使用 -m gui 启动")
+    SUITE.end_group()
+
+
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
@@ -843,6 +868,7 @@ def main() -> int:
     sandbox = Path(tempfile.mkdtemp(prefix="any-drive-migrate-selftest-"))
     print("沙箱目录 / Sandbox:", sandbox, flush=True)
     try:
+        test_launchers()
         test_path_utils(sandbox)
         test_scan_and_size(sandbox)
         test_migration_plan(sandbox)
