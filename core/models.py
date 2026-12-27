@@ -29,6 +29,7 @@ class EntryInfo:
     modified: float
     file_count: int = 0
     size_partial: bool = False
+    stats_pending: bool = False
 
 
 @dataclass
