@@ -394,6 +394,12 @@ def test_scan_and_size(sandbox: Path) -> None:
     empty = by_name["empty"]
     SUITE.eq((empty.size, empty.file_count), (0, 0), "list_entries 空目录统计")
 
+    quick = {e.name: e for e in mcore.list_entries(str(scan), with_stats=False)}
+    SUITE.check(quick["sub"].stats_pending and not quick["sub"].size_partial,
+                "with_stats=False 标记子目录为待统计")
+    SUITE.check(not quick["alpha.txt"].stats_pending,
+                "with_stats=False 文件本身不标记待统计")
+
     SUITE.eq(mcore._walk_dir_stats(str(scan), 5.0), (467, 5, False), "_walk_dir_stats 全量大小/文件数")
     SUITE.eq(mcore._walk_dir_stats(str(scan / "empty"), 5.0), (0, 0, False), "_walk_dir_stats 空目录")
     SUITE.eq(mcore._path_size_quick(str(scan)), 467, "_path_size_quick 目录大小")
