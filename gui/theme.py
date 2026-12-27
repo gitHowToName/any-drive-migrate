@@ -11,7 +11,7 @@ from typing import Any, Callable, Optional
 
 from . import i18n
 
-BG = "#F5F7FB"
+BG = "#F6F8FB"
 CARD = "#FFFFFF"
 BORDER = "#E2E8F0"
 TEXT = "#0F172A"
@@ -25,7 +25,12 @@ HEADER_BG = "#1E293B"
 HEADER_SUB = "#94A3B8"
 LOG_BG = "#0F172A"
 LOG_FG = "#E2E8F0"
-WRAP_WIDTH = 940
+SIDEBAR_BG = "#1E293B"
+ROW_ODD = "#F8FAFC"
+ROW_PENDING = "#F1F5F9"
+ROW_DENIED = "#FEF2F2"
+ROW_PARTIAL = "#FFFBEB"
+WRAP_WIDTH = 900
 
 COLUMNS = ("check", "name", "type", "size", "created", "modified", "file_count")
 
@@ -70,37 +75,42 @@ def init_style(root: tk.Misc) -> ttk.Style:
     style.map("TNotebook.Tab", background=[("selected", CARD)],
               foreground=[("selected", ACCENT)])
     style.configure("TFrame", background=BG)
-    style.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1)
+    style.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1,
+                    bordercolor=BORDER)
     style.configure("TLabel", background=CARD, foreground=TEXT, font=fnt(10))
     style.configure("Bg.TLabel", background=BG, foreground=TEXT, font=fnt(10))
     style.configure("Muted.TLabel", background=CARD, foreground=MUTED, font=fnt(9))
     style.configure("Title.TLabel", background=CARD, foreground=TEXT, font=fnt(11, True))
     style.configure("Section.TLabel", background=BG, foreground=TEXT, font=fnt(10, True))
-    style.configure("TCheckbutton", background=CARD, foreground=TEXT, font=fnt(9))
-    style.configure("TRadiobutton", background=CARD, foreground=TEXT, font=fnt(9, True))
-    style.configure("TEntry", padding=4)
-    style.configure("TCombobox", padding=3)
+    style.configure("TCheckbutton", background=CARD, foreground=TEXT, font=fnt(10))
+    style.configure("TRadiobutton", background=CARD, foreground=TEXT, font=fnt(10))
+    style.configure("TEntry", padding=5, fieldbackground=CARD)
+    style.configure("TCombobox", padding=4, fieldbackground=CARD)
     style.configure("Treeview", background=CARD, fieldbackground=CARD,
-                    foreground=TEXT, font=fnt(9), rowheight=24, borderwidth=0)
-    style.configure("Treeview.Heading", background="#EFF3FA", foreground=TEXT,
-                    font=fnt(9, True), borderwidth=0)
-    style.map("Treeview", background=[("selected", "#DBEAFE")])
-    style.configure("TButton", padding=(9, 5), font=fnt(9))
-    style.configure("Primary.TButton", padding=(10, 6), font=fnt(9, True),
+                    foreground=TEXT, font=fnt(10), rowheight=30, borderwidth=0)
+    style.configure("Treeview.Heading", background="#F1F5F9", foreground=TEXT,
+                    font=fnt(10, True), borderwidth=0, padding=(6, 8))
+    style.map("Treeview", background=[("selected", "#DBEAFE")],
+              foreground=[("selected", "#1E3A8A")])
+    style.configure("TButton", padding=(10, 6), font=fnt(9))
+    style.map("TButton", background=[("active", "#EFF6FF")])
+    style.configure("Primary.TButton", padding=(11, 6), font=fnt(9, True),
                     background=ACCENT, foreground="#FFFFFF", borderwidth=0)
     style.map("Primary.TButton", background=[("active", ACCENT_HOVER)])
     style.configure("Danger.TButton", padding=(10, 6), font=fnt(9, True),
                     background="#FEE2E2", foreground=RED, borderwidth=0)
     style.map("Danger.TButton", background=[("active", "#FECACA")])
+    style.configure("TScrollbar", background="#CBD5E1", troughcolor="#F1F5F9",
+                    borderwidth=0, arrowcolor=MUTED, relief="flat")
     style.configure("Horizontal.TProgressbar", background=ACCENT,
                     troughcolor="#E2E8F0", borderwidth=0, thickness=8)
     return style
 
 
 def card(parent: tk.Widget, expand: bool = False, **pack_kw: Any) -> ttk.Frame:
-    frame = ttk.Frame(parent, style="Card.TFrame", padding=10)
+    frame = ttk.Frame(parent, style="Card.TFrame", padding=12)
     frame.pack(fill="both" if expand else "x", expand=expand,
-               padx=12, pady=(8, 0), **pack_kw)
+               padx=16, pady=(12, 0), **pack_kw)
     return frame
 
 
