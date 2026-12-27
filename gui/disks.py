@@ -35,6 +35,7 @@ class DiskMixin:
             letter = self.disks[0].letter.rstrip("\\/") + os.sep
             self.var_root.set(letter)
             self._suggest_target(letter)
+            self.start_scan_root()
         elif self.disks:
             letter = self._disk_letter_of(self.root_path())
             for idx, disk in enumerate(self.disks):
@@ -44,6 +45,7 @@ class DiskMixin:
             self._refresh_target_free()
         else:
             self.var_disk.set("")
+        self.sidebar.update_disks()
 
     @staticmethod
     def _disk_letter_of(path: str) -> str:
@@ -84,6 +86,7 @@ class DiskMixin:
     def _on_target_changed(self) -> None:
         self._refresh_target_free()
         self.browse.refresh_selected_list()
+        self.sidebar.update_disks()
 
     def _refresh_target_free(self) -> None:
         """目标盘剩余空间在后台线程查询，避免主线程阻塞。"""
@@ -145,20 +148,28 @@ class DiskMixin:
 
         def worker() -> None:
             try:
-                # 第一阶段：立即列出整层；第二阶段：逐目录异步统计并逐行刷新
+                # 第一阶段：立即列出整层；第二阶段：并行统计各目录并逐行刷新
                 entries = core.list_entries(root, with_stats=False)
                 self._post("entries", gen, root, entries, None)
                 self._log(i18n.t("log_scan_root_ok", count=len(entries)), "ok")
-                for entry in entries:
-                    if entry.is_dir:
-                        size, count, partial = core._walk_dir_stats(
-                            entry.path, max_seconds=8.0)
-                        self._post("entry_stats", gen, norm_path(entry.path),
-                                   size, count, partial)
+                dirs = [entry.path for entry in entries if entry.is_dir]
+
+                def on_result(full_path: str, size: int, count: int,
+                              partial: bool, denied: bool) -> None:
+                    self._post("entry_stats", gen, norm_path(full_path),
+                               size, count, partial, denied)
+
+                def on_progress(done: int, total: int) -> None:
+                    self._post("stats_progress", gen, done, total)
+
+                core.stats_batch(dirs, on_result=on_result, on_progress=on_progress)
+                self._post("stats_complete", gen)
             except Exception as exc:
                 self._post("entries", gen, root, [], str(exc))
                 self._log(i18n.t("log_scan_root_fail", error=exc), "error")
 
-        if not self._run_task("scan_root", worker):
+        # 浏览与统计不占用任务锁：用户仍可勾选、切换页签与操作
+        if self.busy:
             return
+        threading.Thread(target=worker, daemon=True).start()
         self.notebook.select(self.tab_browse)
