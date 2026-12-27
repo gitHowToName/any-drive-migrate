@@ -15,11 +15,14 @@ from . import i18n, theme
 from .actions import ActionMixin
 from .disks import DiskMixin
 from .plans import PlanMixin
+from .sidebar import SidebarView, ViewSwitcher
 from .statusbar import StatusBar
 from .utils import CORE_IMPORT_ERROR, core
 from .views import BrowseView, DepsView, LogsView, VerifyView
 
 TAB_KEYS = ("tab_browse", "tab_deps", "tab_log", "tab_verify")
+TAB_TO_KEY = {"tab_browse": "browse", "tab_deps": "deps",
+              "tab_log": "log", "tab_verify": "verify"}
 
 
 class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
@@ -33,8 +36,8 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         super().__init__()
         self._icon_image = self._load_icon()
         self.title(i18n.t("app_title", app=core.APP_NAME, version=core.APP_VERSION))
-        self.geometry("1180x760")
-        self.minsize(1020, 680)
+        self.geometry("1320x800")
+        self.minsize(1120, 720)
         self.configure(bg=theme.BG)
 
         self.msg_queue: "queue.Queue[tuple]" = queue.Queue()
@@ -60,15 +63,21 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self.var_state = tk.StringVar(value=i18n.t("state_none"))
 
         theme.init_style(self)
-        self._build_header()
-        self.statusbar = StatusBar(self, self.set_language)
+        self.sidebar = SidebarView(self, self)
+        self.sidebar.pack(side="left", fill="y")
+
+        right = tk.Frame(self, bg=theme.BG)
+        right.pack(side="right", fill="both", expand=True)
+        self._build_content_header(right)
+        self.statusbar = StatusBar(right, self.set_language)
         self.statusbar.pack(side="bottom", fill="x")
-        self._build_tabs()
+        self._build_tabs(right)
         # 各视图在构造时只登记词条键，首次渲染必须在此显式刷新
         self.browse.refresh_texts()
         self.deps.refresh_texts()
         self.logs.refresh_texts()
         self.verify.refresh_texts()
+        self.show_tab("browse")
         self.var_target.trace_add("write", lambda *_a: self._on_target_changed())
         self._start_poller()
         self.refresh_disks(initial=True)
@@ -88,34 +97,45 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
             image = None
         return image
 
-    def _build_header(self) -> None:
-        header = tk.Frame(self, bg=theme.HEADER_BG, height=64)
+    def _build_content_header(self, parent: tk.Widget) -> None:
+        header = tk.Frame(parent, bg=theme.CARD, height=52,
+                          highlightbackground=theme.BORDER, highlightthickness=1)
         header.pack(fill="x")
         header.pack_propagate(False)
-        self.lbl_app = tk.Label(header, bg=theme.HEADER_BG, fg="#FFFFFF",
-                                text=f"  {core.APP_NAME}", font=theme.fnt(15, True),
-                                image=self._icon_image, compound="left")
-        self.lbl_app.pack(side="left", pady=14)
-        self.lbl_sub = tk.Label(header, bg=theme.HEADER_BG, fg=theme.HEADER_SUB,
-                                text=i18n.t("header_sub"), font=theme.fnt(9))
-        self.lbl_sub.pack(side="left")
-        self.header_badge = tk.Label(header, bg=theme.HEADER_BG, fg="#38BDF8",
-                                     text=i18n.t("badge_ready"), font=theme.fnt(10, True))
-        self.header_badge.pack(side="right", padx=16)
+        self.lbl_app = tk.Label(header, bg=theme.CARD, fg=theme.TEXT,
+                                font=theme.fnt(13, True), anchor="w")
+        self.lbl_app.pack(side="left", padx=(20, 14))
+        self.lbl_sub = tk.Label(header, bg=theme.CARD, fg=theme.MUTED,
+                                text=i18n.t("header_sub"), font=theme.fnt(9),
+                                anchor="w")
+        self.lbl_sub.pack(side="left", fill="x", expand=True)
+        self.header_badge = tk.Label(header, bg=theme.CARD, fg=theme.GREEN,
+                                     text=i18n.t("badge_ready"), font=theme.fnt(9, True))
+        self.header_badge.pack(side="right", padx=18)
 
-    def _build_tabs(self) -> None:
-        self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill="both", expand=True, pady=(8, 0))
-        self.tabs: list[ttk.Frame] = []
+    def _build_tabs(self, parent: tk.Widget) -> None:
+        self.notebook = ViewSwitcher(parent)
+        self.tabs: list[tk.Frame] = []
         for key in TAB_KEYS:
-            tab = ttk.Frame(self.notebook)
-            self.notebook.add(tab, text=i18n.t(key))
+            tab = tk.Frame(parent, bg=theme.BG)
+            self.notebook.add_view(tab, i18n.t(key))
             self.tabs.append(tab)
         self.tab_browse, self.tab_deps, self.tab_log, self.tab_verify = self.tabs
         self.browse = BrowseView(self.tab_browse, self)
         self.deps = DepsView(self.tab_deps, self)
         self.logs = LogsView(self.tab_log, self)
         self.verify = VerifyView(self.tab_verify, self)
+
+    def set_content_title(self, title: str) -> None:
+        if hasattr(self, "lbl_app"):
+            self.lbl_app.configure(text=title)
+
+    def show_tab(self, key: str) -> None:
+        mapping = {"browse": self.tab_browse, "deps": self.tab_deps,
+                   "log": self.tab_log, "verify": self.tab_verify}
+        if key in mapping:
+            self.notebook.select(mapping[key])
+            self.sidebar.set_active(key)
 
     # -----------------------------------------------------------------------
     # 消息泵与任务调度
@@ -169,7 +189,18 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         elif kind == "children":
             self.browse.apply_children(item[2], item[3], item[4], item[1])
         elif kind == "entry_stats":
-            self.browse.update_entry_stats(item[1], item[2], item[3], item[4], item[5])
+            denied = item[6] if len(item) > 6 else False
+            self.browse.update_entry_stats(item[1], item[2], item[3], item[4],
+                                           item[5], denied)
+        elif kind == "stats_progress":
+            if item[1] == self.gen:
+                self.statusbar.set_progress(item[2], item[3],
+                                            i18n.t("stats_desc"))
+        elif kind == "stats_complete":
+            if item[1] == self.gen:
+                self.statusbar.reset_progress()
+                self.statusbar.set_status(i18n.t("status_ready_full"),
+                                          i18n.t("status_ready"))
         elif kind == "deps":
             self.deps.apply_deps(item[1], item[2])
         elif kind == "verify":
@@ -197,7 +228,14 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
             except tk.TclError:
                 pass
         self.statusbar.set_busy(self.busy)
+        self.sidebar.set_busy(self.busy)
         self.browse.on_strategy_changed()
+
+    def _set_badge(self, text: str) -> None:
+        color = theme.RED if text == i18n.t("badge_error") else (
+            theme.AMBER if text == i18n.t("badge_busy") else theme.GREEN)
+        self.header_badge.configure(text=text, fg=color)
+        self.sidebar.set_status(text, color)
 
     def _run_task(self, action_key: str, func: Callable[[], None]) -> bool:
         """忙碌检查通过后才切换状态与页面；worker 不触碰任何 Tk 变量。"""
@@ -208,7 +246,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self.statusbar.set_status(
             i18n.t("busy_fmt", action=i18n.t("act_" + action_key)),
             i18n.t("badge_busy"))
-        self.header_badge.configure(text=i18n.t("badge_busy"))
+        self._set_badge(i18n.t("badge_busy"))
 
         def worker() -> None:
             try:
@@ -228,7 +266,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         if error:
             self.statusbar.set_status(i18n.t("status_fail_fmt", action=action,
                                              error=error), i18n.t("badge_error"))
-            self.header_badge.configure(text=i18n.t("badge_error"))
+            self._set_badge(i18n.t("badge_error"))
             self.logs.append_log(i18n.t("log_failed_detail", action=action,
                                         detail=detail), "error")
             if action_key == "preflight":
@@ -239,7 +277,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         else:
             self.statusbar.set_status(i18n.t("status_done_fmt", action=action),
                                       i18n.t("status_ready"))
-            self.header_badge.configure(text=i18n.t("badge_ready"))
+            self._set_badge(i18n.t("badge_ready"))
             self.logs.append_log(i18n.t("log_done", action=action), "ok")
             self.refresh_state()
             if action_key == "migrate":
@@ -255,10 +293,8 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         i18n.set_lang(lang)  # 同步 core.set_language(lang)（若存在）
         theme.init_style(self)
         self.title(i18n.t("app_title", app=core.APP_NAME, version=core.APP_VERSION))
-        self.lbl_app.configure(text=f"  {core.APP_NAME}")
         self.lbl_sub.configure(text=i18n.t("header_sub"))
-        for idx, key in enumerate(TAB_KEYS):
-            self.notebook.tab(idx, text=i18n.t(key))
+        self.sidebar.refresh_texts()
         self.browse.refresh_texts()
         self.deps.refresh_texts()
         self.logs.refresh_texts()
@@ -268,8 +304,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
             i18n.t("status_ready_full") if not self.busy
             else i18n.t("busy_fmt", action=i18n.t("act_" + self._busy_action)),
             i18n.t("badge_busy" if self.busy else "status_ready"))
-        self.header_badge.configure(text=i18n.t("badge_busy" if self.busy
-                                                else "badge_ready"))
+        self._set_badge(i18n.t("badge_busy" if self.busy else "badge_ready"))
         self._apply_disks(self.disks)
         self.refresh_state()
 
