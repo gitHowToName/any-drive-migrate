@@ -727,6 +727,21 @@ def test_cleanup_guards(sandbox: Path) -> None:
                 "有效备份预演通过全部护栏并标注预览模式")
     SUITE.check((backup / "keep.txt").is_file(), "有效备份预演后原备份仍存在")
 
+    dry_perm = mcore.Migrator.cleanup_backup(permanent=True)
+    SUITE.check(_any(dry_perm, "确认后将永久删除", "Confirm for permanent deletion")
+                and _any(dry_perm, "[预览模式", "[Preview mode"),
+                "永久模式默认仍只预演且不删除")
+    SUITE.check((backup / "keep.txt").is_file(), "永久模式预演后备份仍存在")
+    purged = mcore.Migrator.cleanup_backup(confirm=True, permanent=True)
+    SUITE.check(_any(purged, "已永久删除 1 项备份", "Permanently deleted 1 backup items"),
+                "永久模式确认后删除受控备份")
+    SUITE.check(not backup.exists(), "永久删除后沙箱备份目录已消失")
+    SUITE.check((target / "keep.txt").is_file(), "永久删除备份不影响目标副本")
+    st_after = mcore._load_state_internal()
+    SUITE.check(st_after.get("cleanup_permanent") is True
+                and st_after["backups"][0].get("purged") is True,
+                "状态记录标记永久清理方式")
+
 
 # ---------------------------------------------------------------------------
 # 7. 安全工具 / Junction 不递归穿越
@@ -858,6 +873,9 @@ def test_launchers() -> None:
     SUITE.check(gui_main.is_file(), "gui/__main__.py 包入口存在")
     gui_cmd = (PROJECT_ROOT / "RUN-GUI.cmd").read_bytes()
     SUITE.check(b"-m gui" in gui_cmd, "RUN-GUI.cmd 使用 -m gui 启动")
+    SUITE.check((PROJECT_ROOT / "assets" / "app.ico").is_file(), "assets/app.ico 图标资源存在")
+    SUITE.check(b"iconbitmap" in (PROJECT_ROOT / "gui" / "app.py").read_bytes(),
+                "GUI 绑定窗口图标")
     SUITE.end_group()
 
 
