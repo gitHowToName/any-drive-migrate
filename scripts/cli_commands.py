@@ -171,7 +171,9 @@ def cmd_rollback(args: argparse.Namespace, log_fn: Callable[..., None],
 
 def cmd_cleanup(args: argparse.Namespace, log_fn: Callable[..., None]) -> int:
     log_fn(t("cleanup_confirm") if args.confirm else t("cleanup_dry"))
-    result = core.Migrator.cleanup_backup(confirm=args.confirm, log_fn=log_fn)
+    result = core.Migrator.cleanup_backup(confirm=args.confirm,
+                                          log_fn=log_fn,
+                                          permanent=getattr(args, "permanent", False))
     if result:
         safe_print(str(result))
     return 0
