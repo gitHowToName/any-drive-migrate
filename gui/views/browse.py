@@ -62,18 +62,18 @@ class BrowseView:
         r2.pack(fill="x", pady=(7, 0))
         self._label(r2, "disk_select", font=theme.fnt(10, True), side="left")
         self.combo_disk = ttk.Combobox(r2, textvariable=self.app.var_disk,
-                                       state="readonly", width=46)
+                                       state="readonly", width=38)
         self.combo_disk.pack(side="left", padx=(8, 6))
         self.combo_disk.bind("<<ComboboxSelected>>",
                              lambda _e: self.app.on_disk_selected())
         self.btn_refresh_disks = self._button(
             r2, "refresh_disks", self.app.refresh_disks, width=14,
             side="left", padx=(0, 10))
-        self.lbl_scan = self._label(r2, "scan_summary_init", style="Muted.TLabel",
-                                    side="left")
+        self.lbl_scan = self._label(card, "scan_summary_init", style="Muted.TLabel",
+                                    anchor="w", pady=(6, 0))
         self.lbl_hint = ttk.Label(card, style="Muted.TLabel", justify="left",
                                   wraplength=theme.WRAP_WIDTH)
-        self.lbl_hint.pack(anchor="w", pady=(6, 0))
+        self.lbl_hint.pack(anchor="w", pady=(3, 0))
 
     def _build_tree(self, body: tk.Widget) -> None:
         card = theme.card(body)
@@ -176,8 +176,9 @@ class BrowseView:
         self.tree.apply_children(parent, entries, error, gen, self.lbl_scan)
 
     def update_entry_stats(self, gen: int, iid: str, size: int,
-                           count: int, partial: bool) -> None:
-        self.tree.update_entry_stats(gen, iid, size, count, partial)
+                           count: int, partial: bool,
+                           denied: bool = False) -> None:
+        self.tree.update_entry_stats(gen, iid, size, count, partial, denied)
         self.refresh_summaries()
 
     def refresh_summaries(self) -> None:
@@ -223,11 +224,13 @@ class BrowseView:
             size = int(getattr(entry, "size", 0) or 0)
             total += size
             partial = bool(getattr(entry, "size_partial", False))
+            denied = bool(getattr(entry, "access_denied", False))
             partial_any = partial_any or partial
             new_path = (os.path.join(target_root, rel) if target_root
                         else i18n.t("target_placeholder") + os.sep + rel)
             self.sel_tree.insert("", "end", values=(
-                rel, fmt_size(size, partial), f"{entry.path}  →  {new_path}"))
+                rel, fmt_size(size, partial, denied=denied),
+                f"{entry.path}  →  {new_path}"))
         self.lbl_sel.configure(text=i18n.t(
             "sel_summary_fmt", count=len(items), total=fmt_size(total),
             partial=i18n.t("sel_partial") if partial_any else ""))
