@@ -424,6 +424,24 @@ def test_scan_and_size(sandbox: Path) -> None:
     SUITE.check(time.monotonic() - started < 5.0 and len(top_entries) >= 1,
                 "list_entries 大目录超时保护不卡死")
 
+    # 四态统计详情与并行批量统计
+    SUITE.eq(mcore._dir_stats_detail(str(scan), 5.0), (467, 5, False, False),
+             "_dir_stats_detail 返回准确的四态统计")
+    SUITE.eq(mcore._dir_stats_detail(str(scan / "empty"), 5.0), (0, 0, False, False),
+             "_dir_stats_detail 空目录不误报无权限")
+    results: list[tuple[str, int, int, bool, bool]] = []
+    progress: list[tuple[int, int]] = []
+    mcore.stats_batch([str(scan), str(scan / "sub"), str(scan / "empty")],
+                      workers=3,
+                      on_result=lambda p, s, c, partial, denied: results.append(
+                          (p, s, c, partial, denied)),
+                      on_progress=lambda d, t: progress.append((d, t)))
+    SUITE.eq(len(results), 3, "stats_batch 逐目录回调覆盖全部路径")
+    SUITE.check(progress and progress[-1] == (3, 3), "stats_batch 进度最终达到 3/3")
+    SUITE.check(all(s == 467 and c == 5 and not partial and not denied
+                    for p, s, c, partial, denied in results if p == str(scan)),
+                "stats_batch 结果与串行统计一致")
+
 
 # ---------------------------------------------------------------------------
 # 3. 多选相对路径规划
@@ -882,6 +900,18 @@ def test_launchers() -> None:
     SUITE.check((PROJECT_ROOT / "assets" / "app.ico").is_file(), "assets/app.ico 图标资源存在")
     SUITE.check(b"iconbitmap" in (PROJECT_ROOT / "gui" / "app.py").read_bytes(),
                 "GUI 绑定窗口图标")
+    sidebar = (PROJECT_ROOT / "gui" / "sidebar.py").read_bytes()
+    SUITE.check(b"class SidebarView" in sidebar and b"class ViewSwitcher" in sidebar,
+                "GUI 使用深色侧栏与视图切换器")
+    theme_py = (PROJECT_ROOT / "gui" / "theme.py").read_bytes()
+    SUITE.check(b"ROW_PENDING" in theme_py and b"ROW_DENIED" in theme_py,
+                "主题定义统计状态行配色")
+    browser_py = (PROJECT_ROOT / "core" / "disk_browse.py").read_bytes()
+    SUITE.check(b"FindFirstFileExW" in browser_py and b"def stats_batch" in browser_py,
+                "目录统计使用 Win32 高速枚举与并行批次")
+    i18n_py = (PROJECT_ROOT / "gui" / "i18n.py").read_bytes()
+    SUITE.check(b'"access_denied"' in i18n_py and b'"at_least_fmt"' in i18n_py,
+                "双语词典包含无权限与部分统计提示")
     SUITE.end_group()
 
 
