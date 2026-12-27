@@ -164,6 +164,10 @@ def _check_line(line: str, identity_tokens: Iterable[str]) -> list[tuple[str, st
             continue
         if len(segments) > 2 and segments[2].lower() in {"windows", "program files", "program files (x86)"}:
             continue
+        # 通用解释器安装目录 python3XX/python.exe，不含身份信息
+        if (len(segments) <= 3 and re.fullmatch(r"python3\d\d", segments[1].lower())
+                and (len(segments) == 2 or segments[2].lower() == "python.exe")):
+            continue
         # 整条路径仅由示例片段构成（例如 D:\Migrated\SomeApp）
         if segments[1:] and all(seg.lower() in EXAMPLE_PATH_SEGMENTS for seg in segments[1:]):
             continue
