@@ -113,6 +113,9 @@ _ENTRIES: dict[str, tuple[str, str]] = {
                            "Strategy notes: (1) Rewrite references updates registry, environment and config files, with optional Junction fallback; "
                            "(2) Keep shortcut / Junction leaves references untouched and transparently forwards the old path."),
     "deps_scanning": ("正在扫描依赖…", "Scanning dependencies…"),
+    "deps_scanning_placeholder": ("正在扫描注册表、环境变量与配置文件，请稍候…",
+                                  "Scanning registry, environment and config files, please wait…"),
+    "deps_no_hits": ("未发现旧路径引用命中", "No old-path references found"),
     "deps_summary_fmt": ("共 {groups} 处命中 · 命中总数 {total}",
                          "{groups} hit groups · {total} occurrences"),
     "deps_failed_fmt": ("扫描失败：{error}", "Scan failed: {error}"),
@@ -174,7 +177,7 @@ _ENTRIES: dict[str, tuple[str, str]] = {
                      "emptying the bin is irreversible. Always run verification first."),
     "rollback": ("一键回滚", "Rollback"),
     "resync": ("重新同步引用", "Resync references"),
-    "cleanup": ("清理旧备份到回收站", "Recycle old backups"),
+    "cleanup": ("清理旧备份", "Clean up backups"),
     "tag_ok": ("[OK]", "[OK]"),
     "tag_warn": ("[WARN]", "[WARN]"),
     "tag_error": ("[ERROR]", "[ERROR]"),
