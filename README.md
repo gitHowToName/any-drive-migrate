@@ -24,7 +24,7 @@
 - **两种引用处理策略**：推荐「统一更改引用」，备选「原位置保留快捷方式 / Junction」；前者可额外开启 Junction 兜底。
 - **安全护栏**：磁盘空间检查、同盘 / 父子路径冲突检查、目标已存在阻断、活跃进程占用预检、复制跳过重解析点、逐文件 SHA256 校验。
 - **状态、回滚与增量同步**：迁移前保存状态与引用快照，支持一键回滚、增量同步与结果校验。
-- **回收站式清理**：备份清理默认只做预演，必须显式 `--confirm` 且通过备份有效性护栏后才删除。
+- **回收站 / 永久清除双模式**：备份清理默认只做预演，必须显式 `--confirm` 且通过备份有效性护栏后才删除；GUI 提供「移入回收站」与「永久删除（立即释放空间，需二次确认）」两种模式，CLI 对应 `--permanent`。
 - **中英双语**：GUI 左下角即时切换语言（默认随系统 UI 语言，也可由 `ANY_DRIVE_MIGRATE_LANG` 指定）；日志、GUI 与 CLI 输出保持同一语言，偏好保存在 `%LOCALAPPDATA%\any-drive-migrate\lang.txt`，不写入项目目录。
 - **GUI + CLI 双入口**：图形界面适合交互操作，命令行适合脚本化与批量处理；全部仅依赖 Python 标准库。
 
@@ -136,6 +136,7 @@ RUN-CLI.cmd resync
 RUN-CLI.cmd rollback
 RUN-CLI.cmd cleanup
 RUN-CLI.cmd cleanup --confirm
+RUN-CLI.cmd cleanup --confirm --permanent
 ```
 
 ---
@@ -147,8 +148,8 @@ RUN-CLI.cmd cleanup --confirm
 3. **占用预检**：扫描当前运行进程，发现源路径被占用时提示先关闭相关程序，避免复制出不一致的文件。
 4. **冲突阻断**：拒绝父子路径重叠、目标落在源目录内、目标已存在等危险计划；多选按降序 cutover，避免父子项互相覆盖。
 5. **状态与快照**：迁移前记录 `state.json`，保存路径映射、备份位置与引用修改前后 SHA256，供后续校验、增量同步与回滚使用。
-6. **清理多重护栏**：`cleanup` 默认只做预演；必须显式加 `--confirm`，并核对备份目录存在且状态匹配后才允许清理。
-7. **隐私与自测**：发布前运行 `python tools/privacy_check.py`（或 `RUN-CLI.cmd privacy`）检查真实身份信息；`python tools/selftest.py`（或 `RUN-CLI.cmd selftest`）在隔离沙箱中验证 194 项核心与启动器断言，不触碰任何真实数据。
+6. **清理多重护栏**：`cleanup` 默认只做预演；必须显式加 `--confirm`，并核对备份目录存在且状态匹配后才允许清理。默认移入回收站；加 `--permanent` 或在 GUI 中选择永久清除时会二次确认并立即释放空间。
+7. **隐私与自测**：发布前运行 `python tools/privacy_check.py`（或 `RUN-CLI.cmd privacy`）检查真实身份信息；`python tools/selftest.py`（或 `RUN-CLI.cmd selftest`）在隔离沙箱中验证 202 项核心、清理与启动器断言，不触碰任何真实数据。
 
 ---
 
