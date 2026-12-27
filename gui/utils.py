@@ -39,13 +39,18 @@ def fmt_time(value: Any) -> str:
         return i18n.t("dash")
 
 
-def fmt_size(size: Any, partial: bool = False, lang: Optional[str] = None) -> str:
-    """调用核心库 format_size，并在部分统计结果后追加本地化提示。"""
+def fmt_size(size: Any, partial: bool = False, lang: Optional[str] = None,
+             denied: bool = False) -> str:
+    """格式化体积：无权限显示「无权限」，部分统计明确标注为下限而非最终值。"""
+    if denied:
+        return i18n.t("access_denied", lang=lang)
     try:
         text = core.format_size(size)
     except Exception:
         text = i18n.t("dash", lang=lang)
-    return text + (i18n.t("partial_mark", lang=lang) if partial else "")
+    if partial:
+        return i18n.t("at_least_fmt", size=text, lang=lang)
+    return text
 
 
 def rel_of(path: str, root: str) -> str:
