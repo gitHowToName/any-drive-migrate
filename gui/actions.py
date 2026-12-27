@@ -205,15 +205,26 @@ class ActionMixin:
         self.notebook.select(self.tab_log)
 
     def start_cleanup(self) -> None:
-        if not messagebox.askokcancel(i18n.t("dlg_cleanup_title"),
-                                      i18n.t("dlg_cleanup_msg"), icon="warning"):
+        mode = messagebox.askyesnocancel(i18n.t("dlg_cleanup_mode_title"),
+                                         i18n.t("dlg_cleanup_mode_msg"), icon="warning")
+        if mode is None:
             return
-        if not messagebox.askyesno(i18n.t("dlg_cleanup_final_title"),
-                                   i18n.t("dlg_cleanup_final_msg"), icon="warning"):
-            return
+        permanent = bool(mode)
+        if permanent:
+            if not messagebox.askyesno(i18n.t("dlg_cleanup_perm_title"),
+                                       i18n.t("dlg_cleanup_perm_msg"), icon="warning"):
+                return
+        else:
+            if not messagebox.askokcancel(i18n.t("dlg_cleanup_title"),
+                                          i18n.t("dlg_cleanup_msg"), icon="warning"):
+                return
+            if not messagebox.askyesno(i18n.t("dlg_cleanup_final_title"),
+                                       i18n.t("dlg_cleanup_final_msg"), icon="warning"):
+                return
 
         def worker() -> None:
-            core.Migrator.cleanup_backup(confirm=True, log_fn=self._log)
+            core.Migrator.cleanup_backup(confirm=True, log_fn=self._log,
+                                         permanent=permanent)
 
         if not self._run_task("cleanup", worker):
             return
