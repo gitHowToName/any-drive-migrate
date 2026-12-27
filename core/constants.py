@@ -65,6 +65,9 @@ LOG_MAX_BYTES = 2 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
 VERIFY_TIMEOUT_SECONDS = 120.0
 LIST_ENTRIES_BUDGET_SECONDS = 8.0
+# 单个目录的递归统计预算与并行线程数（C 盘等大目录需要更长预算）
+DIR_STATS_BUDGET_SECONDS = 45.0
+DIR_STATS_WORKERS = 4
 
 # 在模块导入期预加载可能用到的标准库模块：
 # 迁移 Python 运行时目录时，重命名源目录会使 Lib 暂时不可见，
