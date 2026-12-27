@@ -19,6 +19,7 @@ _selftest/
 *.jpg
 *.jpeg
 *.gif
+!assets/app.png
 
 # 编辑器与系统
 .vscode/
