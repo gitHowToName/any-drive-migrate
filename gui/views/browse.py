@@ -175,6 +175,11 @@ class BrowseView:
                        error: Optional[str], gen: int) -> None:
         self.tree.apply_children(parent, entries, error, gen, self.lbl_scan)
 
+    def update_entry_stats(self, gen: int, iid: str, size: int,
+                           count: int, partial: bool) -> None:
+        self.tree.update_entry_stats(gen, iid, size, count, partial)
+        self.refresh_summaries()
+
     def refresh_summaries(self) -> None:
         self.tree.refresh_summaries(self.lbl_scan)
 
