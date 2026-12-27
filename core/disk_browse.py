@@ -102,8 +102,13 @@ def list_entries(
     folder: str,
     max_seconds: float | None = None,
     budget_seconds: float = LIST_ENTRIES_BUDGET_SECONDS,
+    with_stats: bool = True,
 ) -> list[EntryInfo]:
-    """只扫描 folder 一层；子目录递归统计共享同一个全局时间预算（默认 8 秒）。"""
+    """只扫描 folder 一层。
+
+    with_stats=True 时子目录统计共享全局时间预算；with_stats=False 时立即返回
+    完整列表，子目录标记 stats_pending=True，供界面后台逐项异步统计。
+    """
     results: list[EntryInfo] = []
     budget = float(budget_seconds if max_seconds is None else max_seconds)
     deadline = time.monotonic() + max(0.01, budget)
@@ -124,13 +129,17 @@ def list_entries(
                 modified = float(getattr(st, "st_mtime", 0.0))
                 is_symlink = entry.is_symlink() or _has_reparse_attr(st)
                 if entry.is_dir(follow_symlinks=False) and not is_symlink:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        size, file_count, partial = 0, 0, True
+                    if not with_stats:
+                        size, file_count, partial, pending = 0, 0, False, True
                     else:
-                        size, file_count, partial = _walk_dir_stats(
-                            entry.path, remaining, deadline=deadline
-                        )
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            size, file_count, partial = 0, 0, True
+                        else:
+                            size, file_count, partial = _walk_dir_stats(
+                                entry.path, remaining, deadline=deadline
+                            )
+                        pending = False
                     results.append(
                         EntryInfo(
                             name=entry.name,
@@ -141,6 +150,7 @@ def list_entries(
                             modified=modified,
                             file_count=file_count,
                             size_partial=partial,
+                            stats_pending=pending,
                         )
                     )
                 else:
