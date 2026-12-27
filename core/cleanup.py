@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""备份清理护栏与回收站删除（默认仅预览）。"""
+"""备份清理护栏与回收站 / 永久删除（默认仅预览）。"""
 
 from __future__ import annotations
 
@@ -17,8 +17,13 @@ from .paths import _path_size_quick_info, format_size, norm
 from .state import _load_state_internal, _log, _runtime_path, _save_state
 
 
-def cleanup_backup(confirm: bool = False, log_fn=None) -> str:
-    """多重护栏校验后，把备份移入回收站；默认只预览。"""
+def cleanup_backup(confirm: bool = False, log_fn=None,
+                   permanent: bool = False) -> str:
+    """多重护栏校验后清理备份；默认只预览。
+
+    confirm=False 时永远只输出预览；confirm=True 时：
+    permanent=False（默认）把备份移入回收站，permanent=True 永久删除以立即释放空间。
+    """
     state = _load_state_internal()
     if not state:
         return T("没有找到状态记录，未执行任何操作。",
@@ -106,11 +111,15 @@ def cleanup_backup(confirm: bool = False, log_fn=None) -> str:
         preview += T("（大小统计不完整，仅供参考）", " (size estimate is partial)")
     if problems:
         preview += T(" 问题: ", " Issues: ") + "; ".join(problems[:5])
+    mode_msg = (
+        T(" [预览模式，未删除任何内容；确认后将永久删除（不可恢复）]",
+          " [Preview mode; nothing deleted. Confirm for permanent deletion]")
+        if permanent else
+        T(" [预览模式，未删除任何内容；确认后才会移入回收站]",
+          " [Preview mode; nothing deleted. Confirm to move to Recycle Bin]")
+    )
     if not confirm:
-        return preview + T(
-            " [预览模式，未删除任何内容；确认后才会移入回收站]",
-            " [Preview mode; nothing deleted. Confirm to move to Recycle Bin]",
-        )
+        return preview + mode_msg
     if problems or not guarded:
         return preview + T(" [护栏未全部通过，已中止清理]", " [Guards did not all pass; cleanup aborted]")
 
@@ -134,14 +143,24 @@ def cleanup_backup(confirm: bool = False, log_fn=None) -> str:
         op.wFunc = FO_DELETE
         op.pFrom = "\x00".join(guarded) + "\x00\x00"
         op.pTo = None
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        flags = (0 if permanent else FOF_ALLOWUNDO) | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        op.fFlags = flags
         rc = shell32.SHFileOperationW(ctypes.byref(op))
         if rc != 0 or op.fAnyOperationsAborted:
-            return preview + T(f" [回收站操作失败: code={rc}]", f" [Recycle Bin failed: code={rc}]")
+            return preview + T(f" [清理操作失败: code={rc}]", f" [Cleanup failed: code={rc}]")
         for entry in backups:
-            entry["recycled"] = True
+            entry["recycled"] = not permanent
+            entry["purged"] = permanent
         state["cleanup_done"] = True
+        state["cleanup_permanent"] = permanent
         _save_state(state)
+        if permanent:
+            _log(T(f"已永久删除 {len(guarded)} 项备份",
+                   f"Permanently deleted {len(guarded)} backup items"), "INFO", log_fn)
+            return preview + T(
+                f" [已永久删除 {len(guarded)} 项备份]",
+                f" [Permanently deleted {len(guarded)} backup items]",
+            )
         _log(T(f"已将 {len(guarded)} 项备份移入回收站",
                f"Moved {len(guarded)} backup items to Recycle Bin"), "INFO", log_fn)
         return preview + T(
