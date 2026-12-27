@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import traceback
@@ -30,6 +31,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
             raise ImportError(i18n.t("core_init_error", error=CORE_IMPORT_ERROR))
         i18n.set_lang(i18n.load_lang())
         super().__init__()
+        self._icon_image = self._load_icon()
         self.title(i18n.t("app_title", app=core.APP_NAME, version=core.APP_VERSION))
         self.geometry("1180x760")
         self.minsize(1020, 680)
@@ -66,12 +68,28 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self._start_poller()
         self.refresh_disks(initial=True)
 
+    def _load_icon(self):
+        """设置窗口图标，并在标题栏显示小图标；失败时静默降级。"""
+        assets = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+        ico = os.path.join(assets, "app.ico")
+        png = os.path.join(assets, "app.png")
+        image = None
+        try:
+            if os.path.isfile(ico):
+                self.iconbitmap(ico)
+            if os.path.isfile(png):
+                image = tk.PhotoImage(file=png).subsample(7, 7)
+        except (tk.TclError, OSError):
+            image = None
+        return image
+
     def _build_header(self) -> None:
         header = tk.Frame(self, bg=theme.HEADER_BG, height=64)
         header.pack(fill="x")
         header.pack_propagate(False)
         self.lbl_app = tk.Label(header, bg=theme.HEADER_BG, fg="#FFFFFF",
-                                text=f"  {core.APP_NAME}", font=theme.fnt(15, True))
+                                text=f"  {core.APP_NAME}", font=theme.fnt(15, True),
+                                image=self._icon_image, compound="left")
         self.lbl_app.pack(side="left", pady=14)
         self.lbl_sub = tk.Label(header, bg=theme.HEADER_BG, fg=theme.HEADER_SUB,
                                 text=i18n.t("header_sub"), font=theme.fnt(9))
