@@ -145,9 +145,16 @@ class DiskMixin:
 
         def worker() -> None:
             try:
-                entries = core.list_entries(root)
+                # 第一阶段：立即列出整层；第二阶段：逐目录异步统计并逐行刷新
+                entries = core.list_entries(root, with_stats=False)
                 self._post("entries", gen, root, entries, None)
                 self._log(i18n.t("log_scan_root_ok", count=len(entries)), "ok")
+                for entry in entries:
+                    if entry.is_dir:
+                        size, count, partial = core._walk_dir_stats(
+                            entry.path, max_seconds=8.0)
+                        self._post("entry_stats", gen, norm_path(entry.path),
+                                   size, count, partial)
             except Exception as exc:
                 self._post("entries", gen, root, [], str(exc))
                 self._log(i18n.t("log_scan_root_fail", error=exc), "error")
