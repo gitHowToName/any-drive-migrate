@@ -13,7 +13,8 @@ from .constants import (
     MAX_CONFIG_BYTES, STATE_DIR, STATE_FILE, _PRELOAD_MODULES,
     _preload_stdlib_modules,
 )
-from .disk_browse import list_disks, list_entries, _walk_dir_stats
+from .disk_browse import (list_disks, list_entries, stats_batch,
+                          _dir_stats_detail, _walk_dir_stats)
 from .discovery import (
     _CACHE_DIR_NAMES, _REG_SCAN_ROOTS, _SKIP_EXTENSIONS, _SKIP_REG_KEY_NAMES,
     _config_roots, _decode_text_bytes, _encode_text, _merge_hits,
@@ -67,6 +68,7 @@ __all__ = [
     "MAX_CONFIG_BYTES", "_PRELOAD_MODULES", "_preload_stdlib_modules",
     "_path_variants", "_build_variant_matcher", "_count_matches", "_replace_text",
     "_apply_reverse_replacements", "_text_occurrences", "_walk_dir_stats",
+    "_dir_stats_detail", "stats_batch",
     "_path_size_quick", "_path_size_quick_info", "_utf16le", "_same_path",
     "_long_path", "_link_path_for", "_link_points_to", "_is_junction",
     "_junction_target", "_lnk_target", "_get_reparse_tag", "_has_reparse_attr",
