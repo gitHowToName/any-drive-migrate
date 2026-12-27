@@ -5,9 +5,13 @@ from __future__ import annotations
 
 import ctypes
 import os
+import queue
+import threading
 import time
+from typing import Callable, Iterable, Optional
 
-from .constants import DRIVE_FIXED, LIST_ENTRIES_BUDGET_SECONDS
+from .constants import (DIR_STATS_BUDGET_SECONDS, DIR_STATS_WORKERS,
+                        DRIVE_FIXED, LIST_ENTRIES_BUDGET_SECONDS)
 from .i18n import t as T
 from .models import DiskInfo, EntryInfo
 from .paths import _has_reparse_attr
@@ -54,19 +58,130 @@ def list_disks() -> list[DiskInfo]:
     return disks
 
 
-def _walk_dir_stats(
+# ---------------------------------------------------------------------------
+# 高速目录统计：优先使用 Win32 FindFirstFileExW（单次系统调用同时获取大小与属性）
+# ---------------------------------------------------------------------------
+_FILE_ATTRIBUTE_DIRECTORY = 0x10
+_FIND_EX_INFO_BASIC = 1
+_FIND_EX_SEARCH_NAME_MATCH = 0
+_FIND_FIRST_EX_LARGE_FETCH = 2
+_ERROR_ACCESS_DENIED = 5
+
+
+class _FileTime(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", ctypes.c_uint32),
+                ("dwHighDateTime", ctypes.c_uint32)]
+
+
+class _Win32FindData(ctypes.Structure):
+    # FILETIME 是两个 DWORD（4 字节对齐），不能用 c_int64，否则会多出 4 字节填充
+    _fields_ = [
+        ("dwFileAttributes", ctypes.c_uint32),
+        ("ftCreationTime", _FileTime),
+        ("ftLastAccessTime", _FileTime),
+        ("ftLastWriteTime", _FileTime),
+        ("nFileSizeHigh", ctypes.c_uint32),
+        ("nFileSizeLow", ctypes.c_uint32),
+        ("dwReserved0", ctypes.c_uint32),
+        ("dwReserved1", ctypes.c_uint32),
+        ("cFileName", ctypes.c_wchar * 260),
+        ("cAlternateFileName", ctypes.c_wchar * 14),
+    ]
+
+
+def _win32_search_path(folder: str) -> str:
+    """生成 FindFirstFileExW 用的 \\\\?\\ 通配符路径，支持长路径与盘根。"""
+    value = os.path.abspath(folder).replace("/", "\\")
+    if value.startswith("\\\\?\\"):
+        base = value
+    elif value.startswith("\\\\"):
+        base = "\\\\?\\UNC\\" + value[2:]
+    else:
+        base = "\\\\?\\" + value
+    return base.rstrip("\\") + "\\*"
+
+
+def _dir_stats_detail(
     root: str,
     max_seconds: float,
     deadline: float | None = None,
-) -> tuple[int, int, bool]:
-    """递归统计目录大小与文件数，跳过 Junction/符号链接，超时返回已统计数据与 partial=True。"""
+) -> tuple[int, int, bool, bool]:
+    """统计目录大小与文件数，返回 (size, file_count, partial, access_denied)。
+
+    跳过 Junction / 符号链接，不沿重解析点穿越；超时仅把 partial 置 True，
+    并把已扫描到的字节数作为**下界**返回，由界面明确标注，避免当成准确值。
+    """
     limit = time.monotonic() + max(0.01, max_seconds)
     stop_at = min(limit, deadline) if deadline is not None else limit
     total_size = 0
     file_count = 0
     partial = False
+    denied = False
     stack = [root]
     checked = 0
+
+    if os.name == "nt" and hasattr(ctypes, "WinDLL"):
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.FindFirstFileExW.argtypes = [
+                ctypes.c_wchar_p, ctypes.c_int, ctypes.POINTER(_Win32FindData),
+                ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+            ]
+            k32.FindFirstFileExW.restype = ctypes.c_void_p
+            k32.FindNextFileW.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(_Win32FindData),
+            ]
+            k32.FindNextFileW.restype = ctypes.c_int
+            k32.FindClose.argtypes = [ctypes.c_void_p]
+            k32.FindClose.restype = ctypes.c_int
+            invalid = ctypes.c_void_p(-1).value
+            first = True
+            while stack:
+                if time.monotonic() > stop_at:
+                    partial = True
+                    break
+                current = stack.pop()
+                data = _Win32FindData()
+                handle = k32.FindFirstFileExW(
+                    _win32_search_path(current), _FIND_EX_INFO_BASIC,
+                    ctypes.byref(data), _FIND_EX_SEARCH_NAME_MATCH,
+                    None, _FIND_FIRST_EX_LARGE_FETCH,
+                )
+                if handle == invalid or not handle:
+                    if first and ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+                        denied = True
+                    first = False
+                    continue
+                first = False
+                try:
+                    while True:
+                        name = data.cFileName
+                        attrs = data.dwFileAttributes
+                        if name not in (".", "..") and not (attrs & 0x400):
+                            if attrs & _FILE_ATTRIBUTE_DIRECTORY:
+                                stack.append(os.path.join(current, name))
+                            else:
+                                total_size += (data.nFileSizeHigh << 32) | data.nFileSizeLow
+                                file_count += 1
+                        checked += 1
+                        if (checked & 255) == 0 and time.monotonic() > stop_at:
+                            partial = True
+                            break
+                        if not k32.FindNextFileW(handle, ctypes.byref(data)):
+                            break
+                finally:
+                    k32.FindClose(handle)
+                if partial or time.monotonic() > stop_at:
+                    partial = True
+                    break
+            return total_size, file_count, partial, denied
+        except (AttributeError, OSError):
+            # Win32 不可用时安全回退到 os.scandir
+            total_size, file_count, partial = 0, 0, False
+            stack, checked = [root], 0
+
+    # os.scandir 回退路径
+    first = True
     while stack:
         if time.monotonic() > stop_at:
             partial = True
@@ -90,12 +205,72 @@ def _walk_dir_stats(
                     if (checked & 63) == 0 and time.monotonic() > stop_at:
                         partial = True
                         break
-        except OSError:
+        except OSError as exc:
+            if first and getattr(exc, "winerror", None) == _ERROR_ACCESS_DENIED:
+                denied = True
+            first = False
             continue
+        first = False
         if partial or time.monotonic() > stop_at:
             partial = True
             break
-    return total_size, file_count, partial
+    return total_size, file_count, partial, denied
+
+
+def _walk_dir_stats(
+    root: str,
+    max_seconds: float,
+    deadline: float | None = None,
+) -> tuple[int, int, bool]:
+    """兼容接口：递归统计目录大小与文件数，返回 (size, file_count, partial)。"""
+    size, count, partial, _denied = _dir_stats_detail(root, max_seconds, deadline)
+    return size, count, partial
+
+
+def stats_batch(
+    paths: Iterable[str],
+    max_seconds: float = DIR_STATS_BUDGET_SECONDS,
+    workers: int = DIR_STATS_WORKERS,
+    on_result: Optional[Callable[[str, int, int, bool, bool], None]] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> None:
+    """并行统计多个目录，每目录独立时间预算，完成一个即回调刷新一行。"""
+    items = list(paths)
+    if not items:
+        return
+    tasks: "queue.Queue[str]" = queue.Queue()
+    for item in items:
+        tasks.put(item)
+    count_lock = threading.Lock()
+    finished = [0]
+    total = len(items)
+    worker_count = max(1, min(int(workers), total))
+
+    def worker() -> None:
+        while True:
+            try:
+                path = tasks.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                size, files, partial, denied = _dir_stats_detail(path, max_seconds)
+                if on_result is not None:
+                    on_result(path, size, files, partial, denied)
+            except Exception:
+                pass
+            finally:
+                with count_lock:
+                    finished[0] += 1
+                    done = finished[0]
+                if on_progress is not None:
+                    on_progress(done, total)
+                tasks.task_done()
+
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 def list_entries(
@@ -130,13 +305,15 @@ def list_entries(
                 is_symlink = entry.is_symlink() or _has_reparse_attr(st)
                 if entry.is_dir(follow_symlinks=False) and not is_symlink:
                     if not with_stats:
-                        size, file_count, partial, pending = 0, 0, False, True
+                        size, file_count, partial, pending, denied = (
+                            0, 0, False, True, False
+                        )
                     else:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            size, file_count, partial = 0, 0, True
+                            size, file_count, partial, denied = 0, 0, True, False
                         else:
-                            size, file_count, partial = _walk_dir_stats(
+                            size, file_count, partial, denied = _dir_stats_detail(
                                 entry.path, remaining, deadline=deadline
                             )
                         pending = False
@@ -151,6 +328,7 @@ def list_entries(
                             file_count=file_count,
                             size_partial=partial,
                             stats_pending=pending,
+                            access_denied=denied,
                         )
                     )
                 else:
