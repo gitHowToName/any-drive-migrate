@@ -64,6 +64,11 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self.statusbar = StatusBar(self, self.set_language)
         self.statusbar.pack(side="bottom", fill="x")
         self._build_tabs()
+        # 各视图在构造时只登记词条键，首次渲染必须在此显式刷新
+        self.browse.refresh_texts()
+        self.deps.refresh_texts()
+        self.logs.refresh_texts()
+        self.verify.refresh_texts()
         self.var_target.trace_add("write", lambda *_a: self._on_target_changed())
         self._start_poller()
         self.refresh_disks(initial=True)
@@ -163,6 +168,8 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
             self.browse.apply_root_entries(item[2], item[3], item[4], item[1])
         elif kind == "children":
             self.browse.apply_children(item[2], item[3], item[4], item[1])
+        elif kind == "entry_stats":
+            self.browse.update_entry_stats(item[1], item[2], item[3], item[4], item[5])
         elif kind == "deps":
             self.deps.apply_deps(item[1], item[2])
         elif kind == "verify":
