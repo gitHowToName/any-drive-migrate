@@ -655,5 +655,6 @@ class Migrator:
         return verify_plan(self.plan)
 
     @staticmethod
-    def cleanup_backup(confirm: bool = False, log_fn=None) -> str:
-        return cleanup_backup(confirm=confirm, log_fn=log_fn)
+    def cleanup_backup(confirm: bool = False, log_fn=None,
+                       permanent: bool = False) -> str:
+        return cleanup_backup(confirm=confirm, log_fn=log_fn, permanent=permanent)
