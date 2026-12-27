@@ -30,6 +30,7 @@ class EntryInfo:
     file_count: int = 0
     size_partial: bool = False
     stats_pending: bool = False
+    access_denied: bool = False
 
 
 @dataclass
