@@ -104,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = subs.add_parser("cleanup", parents=[common], help=t("help_cleanup"))
     p.add_argument("--confirm", action="store_true", help=t("help_confirm"))
+    p.add_argument("--permanent", action="store_true", help=t("help_permanent"))
     p.set_defaults(func=lambda a, log, prog: cmds.cmd_cleanup(a, log))
 
     p = subs.add_parser("privacy", parents=[common], help=t("help_privacy"))
