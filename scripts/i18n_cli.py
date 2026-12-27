@@ -42,6 +42,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "help_plan_opt": ("plan.json 路径；省略时从 state.json 恢复",
                       "Path to plan.json; omit to restore from state.json"),
     "help_confirm": ("确认删除备份", "Confirm backup deletion"),
+    "help_permanent": ("永久删除备份以立即释放空间（不可恢复；默认移入回收站）",
+                       "Permanently delete backups to free space immediately (irreversible; default: Recycle Bin)"),
     "help_privacy_root": ("待检查目录，默认为项目根目录",
                           "Directory to inspect (default: project root)"),
     "help_selftest_extra": ("透传给 selftest.py 的参数", "Arguments forwarded to selftest.py"),
