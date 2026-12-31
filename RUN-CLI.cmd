@@ -29,8 +29,10 @@ for %%p in (
     "C:\Python312\python.exe"
 ) do (
     if exist %%p (
-        set "PY=%%~p"
-        goto :found
+        for /f "delims=" %%i in ('call %%p -c "import sys; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)" 2^>nul') do (
+            set "PY=%%i"
+            goto :found
+        )
     )
 )
 

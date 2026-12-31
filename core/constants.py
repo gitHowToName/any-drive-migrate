@@ -79,7 +79,7 @@ _PRELOAD_MODULES = (
     "gc", "getopt", "glob", "gzip", "hashlib", "heapq", "hmac", "html",
     "http", "importlib", "inspect", "io", "itertools", "json", "keyword",
     "locale", "logging", "math", "mimetypes", "operator", "os", "pathlib",
-    "pickle", "platform", "pprint", "queue", "random", "re", "representation",
+    "pickle", "platform", "pprint", "queue", "random", "re", "reprlib",
     "shlex", "shutil", "signal", "socket", "sqlite3", "ssl", "stat", "string",
     "struct", "subprocess", "sys", "tarfile", "tempfile", "textwrap", "threading",
     "time", "token", "tokenize", "traceback", "types", "typing", "unicodedata",

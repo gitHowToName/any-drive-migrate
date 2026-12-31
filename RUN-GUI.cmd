@@ -29,7 +29,7 @@ for %%p in (
     "C:\Python312\python.exe"
 ) do (
     if exist %%p (
-        for /f "delims=" %%i in ('%%p -c "import sys, tkinter; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)" 2^>nul') do (
+        for /f "delims=" %%i in ('call %%p -c "import sys, tkinter; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)" 2^>nul') do (
             set "PY=%%i"
             goto :found
         )
