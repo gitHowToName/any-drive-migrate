@@ -10,12 +10,12 @@ if defined PYTHONPATH (
 pushd "%SCRIPT_DIR%" || exit /b 1
 set "PY="
 
-rem Prefer py -3, then python on PATH, then common install locations
-for /f "delims=" %%i in ('py -3 -c "import sys; print(sys.executable)" 2^>nul') do (
+rem Prefer py -3, then python on PATH, then common install locations; Python 3.9+ required
+for /f "delims=" %%i in ('py -3 -c "import sys; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)" 2^>nul') do (
     set "PY=%%i"
     goto :found
 )
-for /f "delims=" %%i in ('python -c "import sys; print(sys.executable)" 2^>nul') do (
+for /f "delims=" %%i in ('python -c "import sys; print(sys.executable) if sys.version_info >= (3, 9) else sys.exit(1)" 2^>nul') do (
     set "PY=%%i"
     goto :found
 )
@@ -34,7 +34,7 @@ for %%p in (
     )
 )
 
-echo [ERROR] Python 3 not found. Please install Python or add py/python to PATH.
+echo [ERROR] Python 3.9+ not found. Please install Python or add py/python to PATH.
 pause
 popd
 exit /b 1

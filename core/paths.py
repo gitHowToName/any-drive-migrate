@@ -16,8 +16,8 @@ def norm(path: str) -> str:
         return ""
     value = os.path.normpath(path)
     drive, tail = os.path.splitdrive(value)
-    # 盘根 "C:\\" 不能退化成 "c:"，否则与 "C:\\Users" 的父子判断会失效
-    if len(drive) == 2 and drive[1] == ":" and not tail:
+    # 盘根 "C:\\"（normpath 后 tail 仍是 "\\"）不能退化成 "c:"，否则与 "C:\\Users" 的父子判断会失效
+    if len(drive) == 2 and drive[1] == ":" and tail in ("", "\\", "/"):
         return (drive + "\\").lower()
     return value.rstrip("\\").lower()
 

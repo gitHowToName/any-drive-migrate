@@ -172,4 +172,4 @@ class DiskMixin:
         if self.busy:
             return
         threading.Thread(target=worker, daemon=True).start()
-        self.notebook.select(self.tab_browse)
+        self.show_tab("browse")

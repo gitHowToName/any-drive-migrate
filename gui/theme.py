@@ -36,12 +36,26 @@ COLUMNS = ("check", "name", "type", "size", "created", "modified", "file_count")
 
 
 def enable_dpi_awareness() -> None:
-    """Windows 下尽力启用 DPI 感知，失败时静默回退。"""
+    """Windows 下尽力启用 DPI 感知（必须在创建 Tk 根窗口之前调用），失败时静默回退。"""
     if os.name != "nt" or not hasattr(ctypes, "windll"):
         return
+    # per-monitor v2：SetProcessDpiAwarenessContext 由 user32 导出（shcore 没有该函数），
+    # 参数是伪句柄 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4，须按指针宽度传递
     try:
-        ctypes.windll.shcore.SetProcessDpiAwarenessContext(-4)
-        return
+        set_ctx = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        set_ctx.argtypes = [ctypes.c_void_p]
+        set_ctx.restype = ctypes.c_int
+        if set_ctx(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    # Windows 10 1607：PROCESS_PER_MONITOR_DPI_AWARE = 2
+    try:
+        set_awareness = ctypes.windll.shcore.SetProcessDpiAwareness
+        set_awareness.argtypes = [ctypes.c_int]
+        set_awareness.restype = ctypes.c_long
+        if set_awareness(2) == 0:
+            return
     except Exception:
         pass
     try:

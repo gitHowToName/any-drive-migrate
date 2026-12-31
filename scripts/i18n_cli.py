@@ -124,7 +124,7 @@ def normalize_lang(value: Any) -> str | None:
     text = str(value or "").strip().lower().replace("-", "_")
     if not text:
         return None
-    if text.startswith("zh") or text == "cmn":
+    if text.startswith("zh") or text == "cmn" or text.startswith("chinese"):
         return "zh"
     if text.startswith("en"):
         return "en"
@@ -143,8 +143,14 @@ def detect_system_lang() -> str:
                 return "en"
     except Exception:
         pass
-    for raw in (os.environ.get("LANG"), os.environ.get("LC_ALL"),
-                locale.getdefaultlocale()[0], locale.getlocale()[0]):
+    locale_name = ""
+    try:
+        # getdefaultlocale 已弃用且未来会移除；存在时优先使用（返回 zh_CN 这类值），否则回退 getlocale
+        getter = getattr(locale, "getdefaultlocale", None)
+        locale_name = (getter()[0] if callable(getter) else locale.getlocale()[0]) or ""
+    except Exception:
+        locale_name = ""
+    for raw in (os.environ.get("LANG"), os.environ.get("LC_ALL"), locale_name):
         found = normalize_lang(raw)
         if found:
             return found

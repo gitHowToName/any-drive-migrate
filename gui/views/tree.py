@@ -250,7 +250,7 @@ class EntryTree:
         values[0] = i18n.t("checked_mark" if iid in self.app.checked
                            else "unchecked_mark")
         self.widget.item(iid, values=values)
-        self.app.refresh_summaries()
+        self.app.browse.refresh_summaries()
         self.app.browse.refresh_selected_list()
 
     def select_current_level(self) -> None:
@@ -261,7 +261,7 @@ class EntryTree:
     def clear_checks(self) -> None:
         self.app.checked.clear()
         self.refresh_items_texts()
-        self.app.refresh_summaries()
+        self.app.browse.refresh_summaries()
         self.app.browse.refresh_selected_list()
 
     def toggle_sort(self) -> None:

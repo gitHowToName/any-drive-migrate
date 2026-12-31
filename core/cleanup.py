@@ -13,7 +13,7 @@ from .constants import (
 )
 from .i18n import t as T
 from .links import _contains_reparse, _is_junction, _link_points_to
-from .paths import _path_size_quick_info, format_size, norm
+from .paths import _path_size_quick_info, format_size, is_same_or_child, norm
 from .state import _load_state_internal, _log, _runtime_path, _save_state
 
 
@@ -54,9 +54,10 @@ def cleanup_backup(confirm: bool = False, log_fn=None,
         if _get_reparse_tag_safe(backup) is not None or os.path.islink(backup):
             problems.append(T(f"备份是链接，拒绝清理: {backup}", f"Backup is a link; refusing cleanup: {backup}"))
             continue
+        # 严格按路径边界判断「受控目录」，不能用字符串前缀（backups-evil 不属于 backups）
         in_backup_zone = (
-            norm(backup).startswith(backup_root)
-            or BACKUP_DIR_MARKER in os.path.basename(os.path.dirname(backup))
+            is_same_or_child(backup, backup_root)
+            or os.path.basename(os.path.dirname(backup)).startswith(BACKUP_DIR_MARKER)
             or _in_recorded_backup_zone(backup, entry)
         )
         if not in_backup_zone:
@@ -178,5 +179,8 @@ def _get_reparse_tag_safe(path: str) -> int | None:
 
 
 def _in_recorded_backup_zone(backup: str, entry: dict) -> bool:
-    record = entry.get("backup_root", "")
-    return bool(record and norm(backup).startswith(norm(record)))
+    """仅当备份直接位于状态里记录的 backup_root 之内时才算受控。"""
+    record = str(entry.get("backup_root", "") or "")
+    if not record:
+        return False
+    return norm(os.path.dirname(os.path.abspath(backup))) == norm(record)

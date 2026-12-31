@@ -875,6 +875,204 @@ def test_end_to_end_migration(sandbox: Path) -> None:
              "回滚保留目标副本，避免数据丢失")
 
 
+# ---------------------------------------------------------------------------
+# 9. 安全加固回归（宽根、精确映射、内部路径、护栏、预检状态、快捷方式、GUI 源码）
+# ---------------------------------------------------------------------------
+def test_hardening(sandbox: Path) -> None:
+    SUITE.begin("9. 安全加固回归 / Hardening regressions")
+    base = sandbox / "Hardening"
+    base.mkdir(parents=True, exist_ok=True)
+    state_file = Path(mcore.STATE_FILE)
+
+    def _any(text: str, *needles: str) -> bool:
+        return any(needle in text for needle in needles)
+
+    def write_state(status: str, backups: list[dict], **extra: object) -> None:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict = {
+            "app": mcore.APP_NAME, "version": mcore.APP_VERSION,
+            "status": status, "backups": backups,
+        }
+        payload.update(extra)
+        _write(state_file, json.dumps(payload, ensure_ascii=False))
+
+    # 盘根 norm 与父子判断
+    system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
+    drive_root = system_drive + "\\"
+    under_drive = os.path.join(drive_root, "Users", "x")
+    users_dir = os.path.join(drive_root, "Users")
+    SUITE.eq(mcore.norm(drive_root), system_drive.lower() + "\\", "norm 保留盘根反斜杠")
+    SUITE.check(mcore.is_same_or_child(under_drive, drive_root), "is_same_or_child 识别盘根父路径")
+    SUITE.check(not mcore.is_same_or_child(drive_root, users_dir), "is_same_or_child 盘根不是子路径")
+
+    # 宽泛根不生成兜底映射；普通浏览根只生成精确匹配映射
+    home = os.path.expanduser("~")
+    SUITE.check(mcore._is_broad_root(system_drive + "\\"), "_is_broad_root 识别盘根")
+    SUITE.check(mcore._is_broad_root(home), "_is_broad_root 识别用户主目录")
+    SUITE.check(mcore._is_broad_root(os.path.join(home, "Documents")), "_is_broad_root 识别文档目录")
+    app_dir = base / "Apps" / "SomeApp"
+    _write(app_dir / "config.json", b"{}")
+    SUITE.check(not mcore._is_broad_root(str(base / "Apps")), "_is_broad_root 普通目录不是宽泛根")
+    broad_plan = mcore.MigrationPlan(
+        root=system_drive + "\\", target_root=str(base / "DriveTarget"),
+        selections=[mcore.SelectionItem(source=str(app_dir), relative="Apps/SomeApp", is_dir=True)],
+    )
+    SUITE.eq(mcore._root_reference_pair(broad_plan), None, "宽泛根不生成浏览根兜底映射")
+    broad_pairs, broad_exact = mcore._reference_scope(broad_plan)
+    SUITE.check(len(broad_pairs) == 1 and broad_exact == [], "_reference_scope 宽泛根仅保留选中项映射")
+
+    narrow_root = base / "Apps"
+    new_root = base / "NewDrive"
+    narrow_plan = mcore.MigrationPlan(
+        root=str(narrow_root), target_root=str(new_root),
+        selections=[mcore.SelectionItem(source=str(app_dir), relative="SomeApp", is_dir=True)],
+    )
+    SUITE.eq(mcore._root_reference_pair(narrow_plan), (str(narrow_root), str(new_root)),
+             "普通浏览根生成兜底映射")
+    narrow_pairs, narrow_exact = mcore._reference_scope(narrow_plan)
+    SUITE.check(len(narrow_pairs) == 1 and narrow_exact == [(str(narrow_root), str(new_root))],
+                "_reference_scope 普通浏览根映射为仅精确匹配")
+
+    app_old, app_new = str(app_dir), str(new_root / "SomeApp")
+    vmap, pattern = mcore._build_variant_matcher([(app_old, app_new)], [(str(narrow_root), str(new_root))])
+    sample = f'app="{app_old}"; root="{narrow_root}"; other="{narrow_root}\\OtherApp"'
+    replaced, _reps = mcore._replace_text(sample, vmap, pattern)
+    SUITE.check(app_new in replaced and ('root="' + str(new_root) + '"') in replaced,
+                "精确映射替换浏览根路径本身")
+    SUITE.check(('other="' + str(narrow_root) + '\\OtherApp"') in replaced,
+                "精确映射不波及未迁移的同级子路径")
+
+    # 工具自身状态/日志/备份目录与 .lnk 不参与引用改写
+    SUITE.check(mcore._is_internal_path(str(mcore.STATE_FILE)) and mcore._is_internal_path(str(mcore.STATE_DIR)),
+                "状态目录与状态文件被识别为内部路径")
+    SUITE.check(mcore._is_internal_path(os.path.join(str(mcore.BACKUP_ROOT), "pkg")),
+                "备份目录内路径被识别为内部路径")
+    SUITE.check(mcore._is_internal_path(str(mcore.LOG_FILE)), "日志文件被识别为内部路径")
+    SUITE.check(not mcore._is_internal_path(str(base / "Apps" / "settings.json")), "普通配置路径不是内部路径")
+    SUITE.check(".lnk" in mcore._SKIP_EXTENSIONS, ".lnk 被排除在文本配置扫描之外")
+    legacy_old, legacy_new = str(base / "Legacy" / "AppCore"), str(base / "NewVolume" / "AppCore")
+    internal_file = Path(mcore.STATE_DIR) / "probe_state.json"
+    _write(internal_file, json.dumps({"root": legacy_old}))
+    fake_lnk = base / "probe_shortcut.lnk"
+    _write(fake_lnk, b"\x00\x00" + legacy_old.encode("utf-16-le"))
+    probe_hits = [mcore.RefHit(str(internal_file), "config", 1), mcore.RefHit(str(fake_lnk), "config", 1)]
+    probe_changes = mcore._plan_reference_changes([(legacy_old, legacy_new)], probe_hits)
+    SUITE.eq(len(probe_changes["config"]), 0, "状态目录与 .lnk 的配置命中不生成改写计划")
+    SUITE.eq(json.loads(_read_bytes(internal_file).decode("utf-8")).get("root"), legacy_old,
+             "内部状态候选文件未被改写")
+
+    # 清理护栏：字符串前缀伪造（backups-evil）不得通过
+    spoof_backup = Path(mcore.BACKUP_ROOT).parent / "backups-evil" / "pkg"
+    _write(spoof_backup / "keep.txt", b"evil-keep")
+    spoof_target = base / "spoof_target"
+    _write(spoof_target / "keep.txt", b"x")
+    write_state("migrated", [{
+        "backup": str(spoof_backup), "backup_root": str(mcore.BACKUP_ROOT),
+        "source": str(base / "spoof_orig"), "target": str(spoof_target),
+        "link": "", "link_kind": "",
+    }])
+    spoof_result = mcore.Migrator.cleanup_backup(confirm=True)
+    SUITE.check(_any(spoof_result, "不在受控目录内", "outside controlled directories")
+                and _any(spoof_result, "已中止清理", "cleanup aborted"),
+                "cleanup 拒绝前缀伪造的备份目录 (backups-evil)")
+    SUITE.check((spoof_backup / "keep.txt").is_file(), "前缀伪造目录被拒后内容完好")
+
+    # 预检失败不覆盖上一次成功迁移的状态记录
+    write_state("migrated",
+                [{"source": str(base / "prev_src"), "backup": str(base / "prev_backup")}],
+                root=str(base / "PrevRoot"), target_root=str(base / "PrevTarget"), marker="keep-me")
+    bad_plan = mcore.MigrationPlan(
+        root=str(base / "MissingRoot"), target_root=str(base / "MissingTarget"),
+        selections=[mcore.SelectionItem(source=str(base / "MissingApp"), relative="MissingApp", is_dir=True)],
+    )
+    raised = False
+    try:
+        mcore.Migrator(bad_plan).migrate()
+    except RuntimeError:
+        raised = True
+    SUITE.check(raised, "源缺失时 migrate 抛出 RuntimeError")
+    after_fail = mcore._load_state_internal() or {}
+    SUITE.eq((after_fail.get("status"), after_fail.get("marker")), ("migrated", "keep-me"),
+             "预检失败不覆盖上一次成功迁移的状态记录")
+
+    # 中断切替（copying 且已有备份）允许回滚；无备份时仍拒绝
+    int_root = base / "Interrupted" / "App"
+    int_backup_parent = base / "Interrupted" / (mcore.BACKUP_DIR_MARKER + "test")
+    int_backup = int_backup_parent / "001_App"
+    _write(int_backup / "data.txt", b"backup-payload")
+    int_target = base / "Interrupted" / "target" / "App"
+    _write(int_target / "data.txt", b"backup-payload")
+    int_plan = mcore.MigrationPlan(
+        root=str(base / "Interrupted"), target_root=str(base / "Interrupted" / "target"),
+        selections=[mcore.SelectionItem(source=str(int_root), relative="App", is_dir=True)],
+        strategy="shortcut",
+    )
+    int_entry = {"source": str(int_root), "backup": str(int_backup), "backup_root": str(int_backup_parent),
+                 "link": str(int_root) + ".lnk", "target": str(int_target), "link_kind": "lnk"}
+    write_state("copying", [int_entry], root=str(base / "Interrupted"),
+                target_root=str(base / "Interrupted" / "target"), links=[str(int_root) + ".lnk"])
+    mcore.Migrator(int_plan).rollback()
+    SUITE.eq((mcore._load_state_internal() or {}).get("status"), "rolled_back",
+             "copying 且已有备份的中断切替状态允许回滚")
+    SUITE.check((int_root / "data.txt").is_file() and not int_backup_parent.exists(),
+                "中断切替回滚后备份归位且空备份目录被清理")
+    write_state("copying", [], root=str(base / "Interrupted"),
+                target_root=str(base / "Interrupted" / "target"))
+    SUITE.raises(RuntimeError, lambda: mcore.Migrator(int_plan).rollback(),
+                 "无备份的 copying 状态仍拒绝回滚", ("当前状态不可回滚", "cannot be rolled back"))
+
+    # 注册表写入白名单
+    SUITE.raises(ValueError, lambda: mcore._registry_write("HKCR", "Software\\Selftest", "x", "y", 1),
+                 "_registry_write 拒绝白名单外的根键", ("不支持的注册表根键", "Unsupported registry hive"))
+
+    # 快捷方式：中文/单引号/弯引号路径，环境变量传参，非 ASCII 目标解析
+    tricky_dir = base / "快捷方式’目录"
+    tricky_target = tricky_dir / "it's a ’test’.txt"
+    _write(tricky_target, b"hello")
+    tricky_lnk = base / "HardeningLinks" / "快捷方式.lnk"
+    mcore.create_shortcut(str(tricky_lnk), str(tricky_target))
+    SUITE.check(tricky_lnk.is_file(), "含中文/单引号/弯引号的路径可创建 .lnk")
+    SUITE.check(mcore._link_points_to(str(tricky_lnk), str(tricky_target)),
+                "_link_points_to 识别非 ASCII 目标的 .lnk")
+    parsed_target = mcore._lnk_target(str(tricky_lnk), str(tricky_target)) or ""
+    SUITE.check(mcore._same_path(parsed_target, str(tricky_target)),
+                "_lnk_target 正确解析中文/弯引号目标路径")
+    arg_value = '--name "a b" \'q\' ’x’'
+    mcore._rewrite_shortcut_fields(str(tricky_lnk), {"Arguments": arg_value, "WorkingDirectory": str(tricky_dir)})
+    fields = mcore._read_shortcut_fields(str(tricky_lnk)) or {}
+    SUITE.eq(fields.get("Arguments"), arg_value, "含引号的快捷方式字段经环境变量安全写入并读回")
+    SUITE.check(mcore._same_path(fields.get("WorkingDirectory") or "", str(tricky_dir)),
+                "快捷方式字段改写保留中文目录（含 8.3 短路径等价）")
+    SUITE.check(mcore._link_points_to(str(tricky_lnk), str(tricky_target)),
+                "改写字段后 .lnk 目标仍指向原目标")
+    mcore.remove_reparse_point(str(tricky_lnk))
+    SUITE.check(not tricky_lnk.exists(), "remove_reparse_point 仅移除 .lnk 文件本身")
+
+    # GUI / CLI 关键修复的源码级回归护栏
+    app_py = (PROJECT_ROOT / "gui" / "app.py").read_bytes()
+    SUITE.check(b"WM_DELETE_WINDOW" in app_py and b"def _on_close" in app_py,
+                "GUI 关闭窗口经过忙碌状态确认")
+    SUITE.check(b'kind == "preflight"' in app_py, "GUI 处理并显示预检结果消息")
+    SUITE.check(b"self.browse.set_target_free" in app_py, "GUI 切换语言时同步目标盘可用空间")
+    tree_py = (PROJECT_ROOT / "gui" / "views" / "tree.py").read_bytes()
+    SUITE.check(b"self.app.browse.refresh_summaries()" in tree_py
+                and b"self.app.refresh_summaries" not in tree_py,
+                "树视图勾选后刷新汇总调用存在的视图方法")
+    theme_py = (PROJECT_ROOT / "gui" / "theme.py").read_bytes()
+    SUITE.check(b"user32.SetProcessDpiAwarenessContext" in theme_py
+                and b"shcore.SetProcessDpiAwarenessContext" not in theme_py
+                and b"shcore.SetProcessDpiAwareness" in theme_py,
+                "DPI 感知调用 user32 导出并按 shcore/user32 逐级回退")
+    cli_helpers = (PROJECT_ROOT / "scripts" / "cli_helpers.py").read_bytes()
+    SUITE.check(b"utf-8-sig" in cli_helpers, "计划文件读取兼容 UTF-8 BOM")
+    refs_py = (PROJECT_ROOT / "core" / "refs.py").read_bytes()
+    links_py = (PROJECT_ROOT / "core" / "links.py").read_bytes()
+    SUITE.check(b"ADM_FIELD_" in refs_py and b"_ps_quote" not in refs_py,
+                "快捷方式改写脚本不拼接路径与字段值字面量")
+    SUITE.check(b"ADM_TARGET" in links_py and b"ps_quote" not in links_py,
+                "创建快捷方式经环境变量传参")
+
+
 def test_launchers() -> None:
     """启动器必须是 CRLF + 纯 ASCII，且 -m gui 必须有包入口。"""
     SUITE.begin("启动器格式 / Launcher format")
@@ -931,6 +1129,7 @@ def main() -> int:
         test_cleanup_guards(sandbox)
         test_junction_safety(sandbox)
         test_end_to_end_migration(sandbox)
+        test_hardening(sandbox)
     except Exception as exc:
         SUITE.check(False, f"自测执行异常: {type(exc).__name__}: {exc}")
     finally:

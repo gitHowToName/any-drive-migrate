@@ -17,7 +17,7 @@ from .disks import DiskMixin
 from .plans import PlanMixin
 from .sidebar import SidebarView, ViewSwitcher
 from .statusbar import StatusBar
-from .utils import CORE_IMPORT_ERROR, core
+from .utils import CORE_IMPORT_ERROR, core, norm_path
 from .views import BrowseView, DepsView, LogsView, VerifyView
 
 TAB_KEYS = ("tab_browse", "tab_deps", "tab_log", "tab_verify")
@@ -79,6 +79,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self.verify.refresh_texts()
         self.show_tab("browse")
         self.var_target.trace_add("write", lambda *_a: self._on_target_changed())
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._start_poller()
         self.refresh_disks(initial=True)
 
@@ -203,12 +204,14 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
                                           i18n.t("status_ready"))
         elif kind == "deps":
             self.deps.apply_deps(item[1], item[2])
+        elif kind == "preflight":
+            self.verify.apply_results(item[1], item[2], item[3])
         elif kind == "verify":
             self.verify.apply_results(item[1], item[2], item[3])
         elif kind == "state":
             self.verify.apply_state(item[1])
         elif kind == "target_free":
-            if item[1] == self._target_free_seq and item[2] == self.root_path():
+            if item[1] == self._target_free_seq and item[2] == norm_path(self.var_target.get()):
                 self._target_free_bytes = item[3]
                 self.browse.set_target_free(item[3])
         elif kind == "done":
@@ -230,6 +233,13 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self.statusbar.set_busy(self.busy)
         self.sidebar.set_busy(self.busy)
         self.browse.on_strategy_changed()
+
+    def _on_close(self) -> None:
+        """后台任务运行期间拒绝关闭窗口，避免进程被中断导致迁移状态不完整。"""
+        if self.busy:
+            messagebox.showinfo(i18n.t("dlg_close_busy_title"), i18n.t("dlg_close_busy"))
+            return
+        self.destroy()
 
     def _set_badge(self, text: str) -> None:
         color = theme.RED if text == i18n.t("badge_error") else (
@@ -296,6 +306,7 @@ class App(PlanMixin, DiskMixin, ActionMixin, tk.Tk):
         self.lbl_sub.configure(text=i18n.t("header_sub"))
         self.sidebar.refresh_texts()
         self.browse.refresh_texts()
+        self.browse.set_target_free(self._target_free_bytes)
         self.deps.refresh_texts()
         self.logs.refresh_texts()
         self.verify.refresh_texts()

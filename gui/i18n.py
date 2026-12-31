@@ -178,10 +178,10 @@ _ENTRIES: dict[str, tuple[str, str]] = {
     "col_item": ("检查项", "Check"),
     "col_detail": ("详情", "Details"),
     "recovery_title": ("恢复与清理", "Recovery & cleanup"),
-    "recovery_tip": ("回滚会恢复原路径、引用配置与目录结构；清理仅把旧备份移入回收站，"
+    "recovery_tip": ("回滚会恢复原路径、引用配置与目录结构；清理默认把旧备份移入回收站，也可选择永久清除（不可恢复）。"
                      "清空回收站后将无法恢复，请务必先运行体检确认新位置稳定可用。",
-                     "Rollback restores original paths, references and layout. Cleanup moves old backups to the Recycle Bin; "
-                     "emptying the bin is irreversible. Always run verification first."),
+                     "Rollback restores original paths, references and layout. Cleanup moves old backups to the Recycle Bin by default; "
+                     "permanent purge is also available and cannot be undone. Always run verification first."),
     "rollback": ("一键回滚", "Rollback"),
     "resync": ("重新同步引用", "Resync references"),
     "cleanup": ("清理旧备份（回收站 / 永久）", "Cleanup backups (Recycle / Purge)"),
@@ -247,14 +247,14 @@ _ENTRIES: dict[str, tuple[str, str]] = {
                         "  1. 迁移后的新路径已稳定运行，且体检全部通过；\n"
                         "  2. 不再需要旧备份中的任何文件；\n"
                         "  3. 已关闭所有依赖程序。\n\n"
-                        "核心库会先校验迁移状态与体检结果，任何一项异常都会拒绝清理。\n\n"
+                        "核心库会先校验迁移状态、目标副本、原位置链接与备份所在目录，任何一项异常都会拒绝清理。\n\n"
                         "确定继续吗？",
                         "⚠ Data loss risk: old backups will be moved to the Recycle Bin and cannot be recovered "
                         "once the bin is emptied!\n\nConfirm:\n"
                         "  1. New paths are stable and all verification checks passed;\n"
                         "  2. No file in the old backups is needed anymore;\n"
                         "  3. All dependent apps are closed.\n\n"
-                        "The core validates state and verification before cleanup and rejects on any anomaly.\n\n"
+                        "The core checks migration state, target copies, origin links and backup locations, and refuses on any anomaly.\n\n"
                         "Continue?"),
     "dlg_cleanup_final_title": ("最后确认", "Final confirmation"),
     "dlg_cleanup_final_msg": ("再次确认：真的要把旧备份移入回收站吗？\n此操作存在数据丢失风险。",
@@ -280,6 +280,10 @@ _ENTRIES: dict[str, tuple[str, str]] = {
                            "Preflight failed: {error}\nSee [ERROR] entries in Preflight results."),
     "dlg_preflight_ok": ("预检完成，{ok}/{total} 项通过。可继续执行迁移。",
                          "Preflight finished: {ok}/{total} checks passed. Ready to migrate."),
+    "dlg_close_busy_title": ("任务进行中", "Task in progress"),
+    "dlg_close_busy": ("后台任务仍在执行，请等待其完成后再关闭窗口，以免迁移状态不完整。",
+                       "A background task is still running. Wait for it to finish before closing, "
+                       "otherwise the migration state may be left incomplete."),
 
     # 动作名与状态栏
     "act_scan_root": ("扫描当前层", "Scan level"),
@@ -345,8 +349,10 @@ def detect_system_lang() -> str:
     except Exception:
         pass
     try:
-        name = locale.getdefaultlocale()[0] or locale.getlocale()[0] or ""
-        return "zh" if name.lower().startswith("zh") else "en"
+        # locale.getdefaultlocale 自 3.11 起弃用且未来会移除；存在时优先用（返回 zh_CN 这类值），否则回退 getlocale
+        getter = getattr(locale, "getdefaultlocale", None)
+        name = (getter()[0] if callable(getter) else locale.getlocale()[0]) or ""
+        return "zh" if name.lower().startswith(("zh", "chinese")) else "en"
     except Exception:
         return DEFAULT_LANG
 

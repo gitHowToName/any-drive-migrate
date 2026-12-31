@@ -17,7 +17,7 @@ from .disk_browse import (list_disks, list_entries, stats_batch,
                           _dir_stats_detail, _walk_dir_stats)
 from .discovery import (
     _CACHE_DIR_NAMES, _REG_SCAN_ROOTS, _SKIP_EXTENSIONS, _SKIP_REG_KEY_NAMES,
-    _config_roots, _decode_text_bytes, _encode_text, _merge_hits,
+    _config_roots, _decode_text_bytes, _encode_text, _is_internal_path, _merge_hits,
     _should_skip_dir, scan_dependencies,
 )
 from .env_process import (
@@ -33,7 +33,10 @@ from .links import (
     _win_error, broadcast_env_change, create_junction, create_shortcut,
     remove_reparse_point,
 )
-from .migrator import Migrator, verify_plan
+from .migrator import (
+    Migrator, _is_broad_root, _reference_pairs, _reference_scope,
+    _root_reference_pair, verify_plan,
+)
 from .models import (
     CheckResult, DiskInfo, EntryInfo, MigrationPlan, RefHit, SelectionItem,
     _has_parent_child_overlap, _safe_relative,
@@ -81,4 +84,6 @@ __all__ = [
     "_self_and_parent_pid", "_PROCESSENTRY32W", "_hive_from_name",
     "_read_shortcut_fields", "_rewrite_shortcut_fields",
     "_has_parent_child_overlap", "_safe_relative",
+    "_is_internal_path", "_is_broad_root", "_root_reference_pair",
+    "_reference_scope", "_reference_pairs",
 ]

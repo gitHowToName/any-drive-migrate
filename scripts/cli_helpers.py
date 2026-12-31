@@ -104,7 +104,8 @@ def build_plan(data: dict[str, Any]) -> Any:
 
 
 def load_plan_file(path: str) -> Any:
-    with open(path, "r", encoding="utf-8") as fh:
+    # utf-8-sig：兼容记事本等编辑器保存的带 BOM UTF-8 计划文件
+    with open(path, "r", encoding="utf-8-sig") as fh:
         data = json.load(fh)
     if not isinstance(data, dict):
         raise ValueError(t("plan_invalid"))

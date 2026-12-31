@@ -14,7 +14,7 @@ import subprocess
 import winreg
 
 from .constants import CREATE_NO_WINDOW, MAX_CONFIG_BYTES
-from .discovery import _decode_text_bytes, _encode_text
+from .discovery import _decode_text_bytes, _encode_text, _is_internal_path
 from .env_process import _SYSTEM_ENV_KEY, _USER_ENV_KEY
 from .i18n import t as T
 from .links import _link_points_to
@@ -49,19 +49,22 @@ def _hive_from_name(name: str):
 
 
 def _registry_write(hive_name: str, key_path: str, value_name: str, value: object, vtype: int) -> None:
+    if hive_name not in ("HKCU", "HKLM"):
+        raise ValueError(T(f"不支持的注册表根键: {hive_name}", f"Unsupported registry hive: {hive_name}"))
     with winreg.CreateKeyEx(_hive_from_name(hive_name), key_path, 0, winreg.KEY_SET_VALUE) as key:
         winreg.SetValueEx(key, value_name, 0, vtype, value)
 
 
-def _ps_quote(value: str) -> str:
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def _ps_run(script: str) -> subprocess.CompletedProcess:
+def _ps_run(script: str, env_values: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """运行 PowerShell 脚本；路径与字段值一律经环境变量传入，不拼接进脚本文本。"""
+    env = None
+    if env_values:
+        env = os.environ.copy()
+        env.update({str(key): str(value) for key, value in env_values.items()})
     return subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
          "-Command", "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + script],
-        capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=60,
+        capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=60, env=env,
     )
 
 
@@ -69,13 +72,13 @@ def _read_shortcut_fields(lnk_path: str) -> dict[str, str] | None:
     """通过 COM 读取 .lnk 的字段，避免直接改写二进制长度字段。"""
     script = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut({_ps_quote(lnk_path)}); "
+        "$sc = $ws.CreateShortcut($env:ADM_LNK); "
         "[PSCustomObject]@{"
         + "; ".join(f"{name}=$sc.{name}" for name in _SHORTCUT_FIELDS)
         + "} | ConvertTo-Json -Compress"
     )
     try:
-        proc = _ps_run(script)
+        proc = _ps_run(script, {"ADM_LNK": lnk_path})
         if proc.returncode != 0:
             return None
         data = json.loads(proc.stdout.decode("utf-8-sig", errors="replace").strip())
@@ -85,18 +88,27 @@ def _read_shortcut_fields(lnk_path: str) -> dict[str, str] | None:
 
 
 def _rewrite_shortcut_fields(lnk_path: str, fields: dict[str, str]) -> None:
-    """通过 COM 仅更新给定字段；失败抛出 RuntimeError 以便如实报告。"""
-    assignments = "; ".join(
-        f"$sc.{name} = {_ps_quote(value)}" for name, value in fields.items() if name in _SHORTCUT_FIELDS
-    )
+    """通过 COM 仅更新给定字段；失败抛出 RuntimeError 以便如实报告。
+
+    快捷方式路径与各字段值都经环境变量传入 PowerShell，
+    避免路径中的单引号、弯引号（PowerShell 同样视为引号）等字符破坏脚本或被注入命令。
+    """
+    env_values: dict[str, str] = {"ADM_LNK": str(lnk_path)}
+    assignments: list[str] = []
+    for index, (name, value) in enumerate(fields.items()):
+        if name not in _SHORTCUT_FIELDS:
+            continue
+        var = f"ADM_FIELD_{index}"
+        env_values[var] = str(value)
+        assignments.append(f"$sc.{name} = $env:{var}")
     if not assignments:
         return
     script = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut({_ps_quote(lnk_path)}); "
-        + assignments + "; $sc.Save()"
+        "$sc = $ws.CreateShortcut($env:ADM_LNK); "
+        + "; ".join(assignments) + "; $sc.Save()"
     )
-    proc = _ps_run(script)
+    proc = _ps_run(script, env_values)
     if proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", errors="replace").strip()[:400]
         raise RuntimeError(T(
@@ -176,9 +188,10 @@ def _plan_reg_change(hive_name: str, key_path: str, value_name: str, variants, p
 def _plan_reference_changes(
     pairs: list[tuple[str, str]],
     hits: list,
+    exact_pairs: list[tuple[str, str]] | None = None,
 ) -> dict[str, list[dict]]:
     """根据扫描命中生成 env / registry / config / shortcut 精确改写计划。"""
-    variants, pattern = _build_variant_matcher(pairs)
+    variants, pattern = _build_variant_matcher(pairs, exact_pairs)
     changes: dict[str, list[dict]] = {"env": [], "registry": [], "config": []}
     if not variants or not pattern:
         return changes
@@ -204,6 +217,9 @@ def _plan_reference_changes(
             if key in seen_files:
                 continue
             seen_files.add(key)
+            # 工具自身状态/日志与本工具不负责的 .lnk 二进制绝不按文本配置改写
+            if _is_internal_path(file_path) or os.path.splitext(file_path)[1].lower() == ".lnk":
+                continue
             try:
                 st = os.stat(file_path)
                 if not stat.S_ISREG(st.st_mode) or st.st_size >= MAX_CONFIG_BYTES:
@@ -235,6 +251,8 @@ def _plan_reference_changes(
             if key in seen_files:
                 continue
             seen_files.add(key)
+            if _is_internal_path(lnk_path):
+                continue
             if os.path.isfile(lnk_path) and os.path.getsize(lnk_path) < MAX_CONFIG_BYTES:
                 planned = _plan_shortcut_change(lnk_path, variants, pattern)
                 if planned:

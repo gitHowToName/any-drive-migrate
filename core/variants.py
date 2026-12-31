@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import urllib.parse
+from typing import Iterable
 
 from .env_process import effective_environ
 from .paths import is_same_or_child
@@ -27,10 +28,19 @@ def _branch(key: str) -> str:
     return escaped + _BOUNDARY_SUFFIX
 
 
-def _combined_pattern(keys: list[str]) -> re.Pattern:
+def _combined_pattern(keys: list[str], exact_keys: Iterable[str] = ()) -> re.Pattern:
     ordered = sorted(set(keys), key=len, reverse=True)
+    exact = set(exact_keys)
+    branches: list[str] = []
+    for key in ordered:
+        if key in exact:
+            # 精确匹配变体：只匹配路径本身，后面不能再跟路径分隔符或标识符字符，
+            # 避免把未迁移的子路径（如 root\Other）误当成 root 整体替换。
+            branches.append(re.escape(key) + r"(?![A-Za-z0-9_\\/])")
+        else:
+            branches.append(_branch(key))
     return re.compile(
-        _BOUNDARY_PREFIX + "(?:" + "|".join(_branch(k) for k in ordered) + ")",
+        _BOUNDARY_PREFIX + "(?:" + "|".join(branches) + ")",
         re.IGNORECASE,
     )
 
@@ -107,14 +117,25 @@ def _path_variants(old: str, new: str) -> dict[str, str]:
 
 def _build_variant_matcher(
     pairs: list[tuple[str, str]],
+    exact_pairs: list[tuple[str, str]] | None = None,
 ) -> tuple[dict[str, str] | None, re.Pattern | None]:
-    """合并所有旧路径变体，构造一次性匹配正则（长变体优先）。"""
+    """合并所有旧路径变体，构造一次性匹配正则（长变体优先）。
+
+    exact_pairs 是只允许「精确匹配」的映射（例如浏览根 -> 目标根兜底映射）：
+    仅当引用恰好就是该路径本身时才命中，不会匹配其下未迁移的子路径。
+    """
     variants: dict[str, str] = {}
     for old, new in pairs:
         variants.update(_path_variants(old, new))
+    exact_keys: set[str] = set()
+    for old, new in (exact_pairs or []):
+        for key, value in _path_variants(old, new).items():
+            if key not in variants:
+                variants[key] = value
+                exact_keys.add(key)
     if not variants:
         return None, None
-    return variants, _combined_pattern(list(variants.keys()))
+    return variants, _combined_pattern(list(variants.keys()), exact_keys)
 
 
 def _count_matches(text: str, variants: dict[str, str], pattern: re.Pattern) -> tuple[int, str]:

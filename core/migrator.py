@@ -15,7 +15,7 @@ from .cleanup import cleanup_backup
 from .constants import CREATE_NO_WINDOW, VERIFY_TIMEOUT_SECONDS
 from .disk_browse import _walk_dir_stats
 from .discovery import scan_dependencies
-from .env_process import find_blocking_processes
+from .env_process import effective_environ, find_blocking_processes
 from .i18n import t as T
 from .links import (
     _get_reparse_tag, _link_path_for, _link_points_to, create_junction,
@@ -30,21 +30,74 @@ from .refs import (
 from .state import (
     _load_state_internal, _log, _new_state, _progress, _runtime_path, _save_state,
 )
+from .variants import _ENV_ROOT_VARS
+
+# 这些环境变量指向盘根或用户主目录等「宽泛根目录」，不能整体映射到 target_root
+_PROTECTED_ROOT_VARS = tuple(dict.fromkeys(_ENV_ROOT_VARS + ("SystemDrive",)))
+
+
+def _is_broad_root(root: str) -> bool:
+    """判断 root 是否为盘根、用户主目录等宽泛根。
+
+    把这类根目录整体映射到 target_root，会让引用中所有位于该根之下、
+    并未迁移的路径（例如 %SystemRoot% 下的系统文件、%LOCALAPPDATA% 下的其他应用目录）被误改写，
+    因此不为它们生成「浏览根 -> 目标根」兜底映射。
+    """
+    if not root:
+        return True
+    path = os.path.normpath(root)
+    _drive, tail = os.path.splitdrive(path)
+    if not tail.strip("\\/"):
+        return True
+    protected: list[str] = []
+    try:
+        env = effective_environ()
+    except Exception:
+        env = {}
+    for var in _PROTECTED_ROOT_VARS:
+        value = env.get(var) or ""
+        if not value:
+            continue
+        protected.append(value if var != "SystemDrive" else value.rstrip("\\/") + "\\")
+    home = os.path.expanduser("~")
+    if home:
+        protected.append(home)
+        for sub in ("Desktop", "Documents", "Downloads"):
+            protected.append(os.path.join(home, sub))
+    return any(is_same_or_child(item, path) for item in protected if item)
+
+
+def _root_reference_pair(plan: MigrationPlan) -> tuple[str, str] | None:
+    """浏览根 -> 目标根的兜底映射对；宽泛根不生成（仅精确匹配路径本身）。"""
+    root = os.path.normpath(plan.root) if plan.root else ""
+    target_root = os.path.normpath(plan.target_root) if plan.target_root else ""
+    if not root or not target_root:
+        return None
+    if any(norm(old) == norm(root) for old, _new in plan.pairs()):
+        return None
+    if _is_broad_root(root):
+        return None
+    return root, target_root
+
+
+def _reference_scope(
+    plan: MigrationPlan,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """返回 (前缀匹配的选中项映射, 仅精确匹配的浏览根映射)。
+
+    许多程序在配置里记录的是应用根目录（例如 ...\\SomeApp），而用户可能只选中
+    其中的 Config / Cache 子目录；把 root -> target_root 作为「精确匹配」映射纳入，
+    才能让这类引用被检出并改写，同时不会波及 root 下未被迁移的其他子路径。
+    """
+    pairs = list(plan.pairs())
+    root_pair = _root_reference_pair(plan)
+    return pairs, ([root_pair] if root_pair else [])
 
 
 def _reference_pairs(plan: MigrationPlan) -> list[tuple[str, str]]:
-    """返回用于依赖扫描与引用改写的映射对：选中项 + 浏览根 → 目标根。
-
-    许多程序在配置里记录的是应用根目录（例如 ...\\SomeApp），而用户可能只选中
-    其中的 Config / Cache 子目录；把 root → target_root 一并纳入映射，
-    才能让这类引用被检出并正确改写到新位置。长路径变体优先，不会覆盖子项映射。
-    """
-    pairs = list(plan.pairs())
-    root = os.path.normpath(plan.root)
-    target_root = os.path.normpath(plan.target_root)
-    if root and target_root and not any(norm(old) == norm(root) for old, _new in pairs):
-        pairs.append((root, target_root))
-    return pairs
+    """前缀匹配的引用映射对（选中项 + 适用的浏览根映射）。"""
+    pairs, exact_pairs = _reference_scope(plan)
+    return pairs + exact_pairs
 
 
 def verify_plan(plan: MigrationPlan) -> list[CheckResult]:
@@ -69,9 +122,14 @@ def verify_plan(plan: MigrationPlan) -> list[CheckResult]:
               "Shortcut strategy keeps old references via transparent Junction / .lnk redirection"),
         ))
     elif old_paths:
-        ref_paths = [old for old, _new in _reference_pairs(plan)]
+        ref_pairs, exact_pairs = _reference_scope(plan)
+        exact_paths = [old for old, _new in exact_pairs]
         hits = [
-            hit for hit in scan_dependencies(ref_paths, extra_roots=plan.extra_roots or None)
+            hit for hit in scan_dependencies(
+                [old for old, _new in ref_pairs] + exact_paths,
+                extra_roots=plan.extra_roots or None,
+                exact_paths=exact_paths or None,
+            )
             if hit.kind in ("env", "registry", "config", "shortcut")
         ]
         if hits:
@@ -494,16 +552,27 @@ class Migrator:
                 "link_kind": "junction" if is_dir else "lnk",
             }
             self.state["backups"].append(entry)
+            link_created = False
             try:
                 if is_dir:
                     create_junction(link_path, new)
                 else:
                     create_shortcut(link_path, new)
+                link_created = True
                 self.state["links"].append(link_path)
                 _save_state(self.state)
             except Exception as exc:
                 self._log(T(f"创建链接失败，立即还原备份 {backup_path} -> {old}: {exc}",
                             f"Link creation failed; restoring backup {backup_path} -> {old}: {exc}"), "ERROR")
+                # 链接可能已部分建立（或已建立后 _save_state 失败）：先撤掉链接，再把备份改回原名
+                if link_created or os.path.lexists(link_path):
+                    try:
+                        remove_reparse_point(link_path)
+                    except Exception as cleanup_exc:
+                        self._log(T(f"清理未完成的链接失败 {link_path}: {cleanup_exc}",
+                                    f"Failed to clean up incomplete link {link_path}: {cleanup_exc}"), "WARN")
+                if link_created and self.state["links"] and self.state["links"][-1] == link_path:
+                    self.state["links"].pop()
                 os.rename(backup_path, old)
                 self.state["backups"].pop()
                 _save_state(self.state)
@@ -513,13 +582,17 @@ class Migrator:
         """完整执行迁移，返回体检结果；任何失败都不会删除原始源数据。"""
         self._log(T(f"=== 开始迁移 root={self.plan.root} -> {self.plan.target_root} ===",
                     f"=== Migration started root={self.plan.root} -> {self.plan.target_root} ==="))
+        state_started = False
         try:
             self.state = _new_state(self.plan)
             self._sync_state_from_plan()
             self.state["status"] = "preflight"
-            _save_state(self.state)
-
+            # 预检只读：通过之后才写入 state.json，避免预检失败覆盖上一次成功迁移的状态、快照与备份记录
             self.preflight()
+            self.state["status"] = "copying"
+            _save_state(self.state)
+            state_started = True
+
             pairs = self.plan.pairs()
             self._copy_items(pairs)
             self._verify_copies(pairs)
@@ -533,11 +606,15 @@ class Migrator:
                 self._create_backup_and_link(pairs, stamp)
             if self.plan.strategy == "rewrite" and self.plan.rewrite_refs:
                 self.state["status"] = "applying_refs"
-                ref_pairs = _reference_pairs(self.plan)
-                hits = scan_dependencies([old for old, _new in ref_pairs],
-                                         extra_roots=self.plan.extra_roots or None)
+                ref_pairs, exact_pairs = _reference_scope(self.plan)
+                exact_paths = [old for old, _new in exact_pairs]
+                hits = scan_dependencies(
+                    [old for old, _new in ref_pairs] + exact_paths,
+                    extra_roots=self.plan.extra_roots or None,
+                    exact_paths=exact_paths or None,
+                )
                 self._log(T(f"引用扫描命中 {len(hits)} 处", f"Reference scan found {len(hits)} hits"))
-                changes = _plan_reference_changes(ref_pairs, hits)
+                changes = _plan_reference_changes(ref_pairs, hits, exact_pairs)
                 self.state["snapshots"] = _strip_snapshot_secrets(changes)
                 _save_state(self.state)
                 applied = _apply_reference_changes(changes, self.log_fn)
@@ -553,12 +630,13 @@ class Migrator:
         except Exception as exc:
             self._log(T(f"迁移失败（源数据未被删除）: {exc}\n{traceback.format_exc()}",
                         f"Migration failed (source data untouched): {exc}\n{traceback.format_exc()}"), "ERROR")
-            self.state["status"] = "failed"
-            self.state["error"] = str(exc)
-            try:
-                _save_state(self.state)
-            except Exception:
-                pass
+            if state_started:
+                self.state["status"] = "failed"
+                self.state["error"] = str(exc)
+                try:
+                    _save_state(self.state)
+                except Exception:
+                    pass
             raise
 
     def resync(self) -> list[CheckResult]:
@@ -575,10 +653,14 @@ class Migrator:
                         "Current strategy does not rewrite references; resync skipped"))
             return verify_plan(self.plan)
         pairs = [(str(a), str(b)) for a, b in self.state.get("pairs", [])] or self.plan.pairs()
-        ref_pairs = _reference_pairs(self.plan)
-        hits = scan_dependencies([old for old, _new in ref_pairs],
-                                 extra_roots=self.plan.extra_roots or None)
-        changes = _plan_reference_changes(ref_pairs, hits)
+        ref_pairs, exact_pairs = _reference_scope(self.plan)
+        exact_paths = [old for old, _new in exact_pairs]
+        hits = scan_dependencies(
+            [old for old, _new in ref_pairs] + exact_paths,
+            extra_roots=self.plan.extra_roots or None,
+            exact_paths=exact_paths or None,
+        )
+        changes = _plan_reference_changes(ref_pairs, hits, exact_pairs)
         snapshots = self.state.setdefault("snapshots", {"env": [], "registry": [], "config": [], "shortcut": []})
         for bucket, items in _strip_snapshot_secrets(changes).items():
             existing = {
@@ -606,7 +688,10 @@ class Migrator:
         saved = _load_state_internal()
         if saved:
             self.state = saved
-        if self.state.get("status") not in ("migrated", "failed", "partial", "applying_refs"):
+        status = self.state.get("status")
+        # 进程若在切替阶段被中断，state.json 仍是 copying/preflight 但已记录了备份，也必须允许回滚
+        interrupted_cutover = status in ("preflight", "copying") and bool(self.state.get("backups"))
+        if status not in ("migrated", "failed", "partial", "applying_refs") and not interrupted_cutover:
             raise RuntimeError(T("当前状态不可回滚", "Current state cannot be rolled back"))
         snapshots = self.state.get("snapshots", {})
         expected = sum(len(snapshots.get(bucket, [])) for bucket in ("env", "registry", "config", "shortcut"))
@@ -618,8 +703,12 @@ class Migrator:
                 f"Incomplete snapshot restore: {restored}/{expected} succeeded",
             ))
         for link in reversed(self.state.get("links", [])):
-            if os.path.lexists(link):
+            if not os.path.lexists(link):
+                continue
+            try:
                 remove_reparse_point(link)
+            except OSError as exc:
+                errors.append(T(f"移除链接失败 {link}: {exc}", f"Failed to remove link {link}: {exc}"))
         for entry in reversed(self.state.get("backups", [])):
             source = entry["source"]
             backup = entry["backup"]
@@ -639,8 +728,8 @@ class Migrator:
             candidate = os.path.dirname(backup)
             try:
                 if os.path.isdir(candidate) and not os.listdir(candidate):
-                    if BACKUP_DIR_MARKER in os.path.basename(candidate) \
-                            or norm(candidate).startswith(norm(str(_runtime_path("BACKUP_ROOT")))):
+                    if os.path.basename(candidate).startswith(BACKUP_DIR_MARKER) \
+                            or is_same_or_child(candidate, str(_runtime_path("BACKUP_ROOT"))):
                         os.rmdir(candidate)
             except OSError:
                 pass

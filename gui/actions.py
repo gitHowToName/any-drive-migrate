@@ -33,7 +33,7 @@ class ActionMixin:
         if not self._run_task("scan_deps", worker):
             return
         self.deps.set_scanning()
-        self.notebook.select(self.tab_deps)
+        self.show_tab("deps")
 
     def start_preflight(self) -> None:
         if (not self._selected_entries() or not self.root_path()
@@ -65,7 +65,7 @@ class ActionMixin:
 
         if not self._run_task("preflight", worker):
             return
-        self.notebook.select(self.tab_verify)
+        self.show_tab("verify")
 
     def start_migrate(self) -> None:
         root = self.root_path()
@@ -131,7 +131,7 @@ class ActionMixin:
 
         if not self._run_task("migrate", worker):
             return
-        self.notebook.select(self.tab_log)
+        self.show_tab("log")
 
     def _after_migrate(self) -> None:
         if messagebox.askyesno(i18n.t("dlg_migrate_done_title"),
@@ -168,7 +168,7 @@ class ActionMixin:
 
         if not self._run_task("verify", worker):
             return
-        self.notebook.select(self.tab_verify)
+        self.show_tab("verify")
 
     def start_rollback(self) -> None:
         if not messagebox.askokcancel(i18n.t("dlg_rollback_title"),
@@ -189,7 +189,7 @@ class ActionMixin:
 
         if not self._run_task("rollback", worker):
             return
-        self.notebook.select(self.tab_log)
+        self.show_tab("log")
 
     def start_resync(self) -> None:
         plan = self._current_plan_or_state()
@@ -202,7 +202,7 @@ class ActionMixin:
 
         if not self._run_task("resync", worker):
             return
-        self.notebook.select(self.tab_log)
+        self.show_tab("log")
 
     def start_cleanup(self) -> None:
         mode = messagebox.askyesnocancel(i18n.t("dlg_cleanup_mode_title"),
@@ -223,9 +223,15 @@ class ActionMixin:
                 return
 
         def worker() -> None:
-            core.Migrator.cleanup_backup(confirm=True, log_fn=self._log,
-                                         permanent=permanent)
+            # cleanup_backup 用返回值报告护栏结果（日志只记录实际发生的删除），必须写进日志供用户核对
+            result = core.Migrator.cleanup_backup(confirm=True, log_fn=self._log,
+                                                  permanent=permanent)
+            if result:
+                text = str(result)
+                low = text.lower()
+                aborted = any(marker in low for marker in ("中止", "失败", "aborted", "failed"))
+                self._log(text, "warn" if aborted else "info")
 
         if not self._run_task("cleanup", worker):
             return
-        self.notebook.select(self.tab_log)
+        self.show_tab("log")

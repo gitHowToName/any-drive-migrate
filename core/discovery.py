@@ -8,7 +8,7 @@ import stat
 import time
 import winreg
 
-from .constants import MAX_CONFIG_BYTES
+from .constants import BACKUP_DIR_MARKER, MAX_CONFIG_BYTES
 from .env_process import (
     _USER_ENV_KEY, _SYSTEM_ENV_KEY, _read_reg_values,
     _self_and_parent_pid, _enumerate_processes,
@@ -16,6 +16,7 @@ from .env_process import (
 from .i18n import t as T
 from .models import RefHit
 from .paths import _has_reparse_attr, _utf16le, is_same_or_child, norm
+from .state import _runtime_path
 from .variants import _build_variant_matcher, _count_matches, _text_occurrences
 
 _SKIP_REG_KEY_NAMES = {
@@ -49,7 +50,28 @@ _SKIP_EXTENSIONS = {
     ".gz", ".bz2", ".xz", ".pyc", ".pyo", ".woff", ".woff2", ".ttf", ".otf",
     ".db", ".sqlite", ".sqlite3", ".bin", ".dat", ".mp3", ".mp4", ".wav",
     ".pdf", ".jar", ".whl", ".lock", ".pack", ".idx", ".lockfile",
+    # 快捷方式二进制由专用 .lnk 流程经 COM 处理，绝不能被当作文本配置改写
+    ".lnk",
 }
+
+
+def _is_internal_path(path: str) -> bool:
+    """本工具自身的状态目录、备份目录与日志文件不参与引用扫描与改写。"""
+    key = norm(path)
+    if not key:
+        return False
+    for name in ("STATE_DIR", "BACKUP_ROOT"):
+        try:
+            base = norm(str(_runtime_path(name)))
+        except Exception:
+            base = ""
+        if base and is_same_or_child(key, base):
+            return True
+    try:
+        log_file = norm(str(_runtime_path("LOG_FILE")))
+    except Exception:
+        log_file = ""
+    return bool(log_file and key == log_file)
 
 
 def _config_roots(extra_roots: list[str] | None = None) -> list[str]:
@@ -90,6 +112,9 @@ def _config_roots(extra_roots: list[str] | None = None) -> list[str]:
 
 def _should_skip_dir(name: str) -> bool:
     low = name.lower()
+    if low.startswith(BACKUP_DIR_MARKER):
+        # 迁移时留在源目录旁的改名备份（原始内容含旧路径），不属于活跃配置
+        return True
     if low in _CACHE_DIR_NAMES:
         return True
     if "cache" in low or low.endswith("logs") or low.endswith("_stubs"):
@@ -187,13 +212,20 @@ def _merge_hits(hits: list[RefHit]) -> list[RefHit]:
 def scan_dependencies(
     old_paths: list[str],
     extra_roots: list[str] | None = None,
+    exact_paths: list[str] | None = None,
 ) -> list[RefHit]:
-    """只读扫描环境变量、注册表、配置文件、快捷方式与运行中进程的旧路径引用。"""
+    """只读扫描环境变量、注册表、配置文件、快捷方式与运行中进程的旧路径引用。
+
+    exact_paths 中的路径只按「精确路径本身」匹配（用于浏览根 -> 目标根这类兜底映射），
+    不会匹配它们下面未迁移的子路径。
+    """
     pairs = [(os.path.normpath(p), os.path.normpath(p)) for p in old_paths if p]
-    variants, pattern = _build_variant_matcher(pairs)
+    exact_pairs = [(os.path.normpath(p), os.path.normpath(p))
+                   for p in (exact_paths or []) if p]
+    variants, pattern = _build_variant_matcher(pairs, exact_pairs)
     if not variants or not pattern:
         return []
-    old_norms = [norm(p) for p in old_paths if p]
+    old_norms = [norm(p) for p in list(old_paths) + list(exact_paths or []) if p]
     hits: list[RefHit] = []
     start = time.monotonic()
     deadline = start + 15.0
@@ -257,6 +289,8 @@ def scan_dependencies(
         nonlocal scanned_files
         if scanned_files >= 2000 or time.monotonic() > file_deadline:
             return
+        if _is_internal_path(file_path):
+            return
         try:
             st = os.stat(file_path)
             if not stat.S_ISREG(st.st_mode) or st.st_size >= MAX_CONFIG_BYTES:
@@ -290,6 +324,8 @@ def scan_dependencies(
                         try:
                             st = entry.stat(follow_symlinks=False)
                             if _has_reparse_attr(st) or entry.is_symlink():
+                                continue
+                            if _is_internal_path(entry.path):
                                 continue
                             if entry.is_dir(follow_symlinks=False):
                                 if not _should_skip_dir(entry.name):
@@ -326,6 +362,8 @@ def scan_dependencies(
                 with os.scandir(current) as it:
                     for entry in it:
                         try:
+                            if _is_internal_path(entry.path):
+                                continue
                             if entry.is_dir(follow_symlinks=False):
                                 if depth < 4 and not _should_skip_dir(entry.name):
                                     stack_dirs.append(entry.path)

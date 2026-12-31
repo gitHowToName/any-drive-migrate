@@ -122,25 +122,137 @@ def _junction_target(path: str) -> str | None:
         k32.CloseHandle(handle)
 
 
+def _read_zstr(data: bytes, offset: int, encoding: str) -> str:
+    """从 offset 读取以 NUL 结尾的字符串（ANSI 单字节 NUL 或 UTF-16LE 双字节 NUL）。"""
+    if offset <= 0 or offset >= len(data):
+        return ""
+    if encoding == "utf-16-le":
+        end = offset
+        while end + 1 < len(data) and (data[end] or data[end + 1]):
+            end += 2
+        return data[offset:end].decode("utf-16-le", errors="replace")
+    end = data.find(b"\x00", offset)
+    if end < 0:
+        end = len(data)
+    try:
+        return data[offset:end].decode(encoding, errors="replace")
+    except LookupError:
+        return data[offset:end].decode("cp1252", errors="replace")
+
+
+def _parse_lnk(data: bytes) -> dict[str, str | None]:
+    """按 MS-SHLLINK 结构解析 .lnk 的 LinkInfo 目标与 StringData 字段。
+
+    非 ASCII 目标路径在 LinkInfo 里通常以系统 ANSI 代码页（如 GBK）存储，
+    直接按 cp1252 猜测会得到乱码，因此这里按代码页正确解码，并优先使用
+    LocalBasePathUnicode / NetNameUnicode（若存在）。
+    """
+    result: dict[str, str | None] = {"target": None, "relative": None, "working_dir": None}
+    if len(data) < 0x4C or struct.unpack_from("<I", data, 0)[0] != 0x4C:
+        return result
+    flags = struct.unpack_from("<I", data, 0x14)[0]
+    pos = 0x4C
+    if flags & 0x01:  # HasLinkTargetIDList
+        if pos + 2 > len(data):
+            return result
+        pos += 2 + struct.unpack_from("<H", data, pos)[0]
+    if flags & 0x02 and pos + 0x1C <= len(data):  # HasLinkInfo
+        try:
+            li_size, li_header, li_flags, _vol_off, lbp_off, cnrl_off, cps_off = \
+                struct.unpack_from("<7I", data, pos)
+            lbp_u_off = cps_u_off = 0
+            if li_header >= 0x24 and pos + 0x24 <= len(data):
+                lbp_u_off, cps_u_off = struct.unpack_from("<2I", data, pos + 0x1C)
+            base = suffix = ""
+            if li_flags & 0x01:  # VolumeIDAndLocalBasePath
+                base = _read_zstr(data, pos + lbp_u_off, "utf-16-le") if lbp_u_off \
+                    else _read_zstr(data, pos + lbp_off, "mbcs")
+                suffix = _read_zstr(data, pos + cps_u_off, "utf-16-le") if cps_u_off \
+                    else _read_zstr(data, pos + cps_off, "mbcs")
+            elif li_flags & 0x02 and cnrl_off:  # CommonNetworkRelativeLinkAndPathSuffix
+                npos = pos + cnrl_off
+                if npos + 0x14 <= len(data):
+                    n_size, n_flags, net_off, _dev_off, _ptype = struct.unpack_from("<5I", data, npos)
+                    net_u_off = 0
+                    if n_size >= 0x1C and npos + 0x1C <= len(data):
+                        net_u_off = struct.unpack_from("<I", data, npos + 0x14)[0]
+                    if net_u_off:
+                        base = _read_zstr(data, npos + net_u_off, "utf-16-le")
+                    elif n_flags & 0x01:
+                        base = _read_zstr(data, npos + net_off, "mbcs")
+                    suffix = _read_zstr(data, pos + cps_u_off, "utf-16-le") if cps_u_off \
+                        else _read_zstr(data, pos + cps_off, "mbcs")
+            base = base.rstrip("\x00")
+            suffix = suffix.rstrip("\x00")
+            if base:
+                if suffix and not base.endswith("\\") and not suffix.startswith("\\"):
+                    base += "\\"
+                result["target"] = os.path.normpath(base + suffix)
+            if li_size and pos + li_size <= len(data):
+                pos += li_size
+        except (struct.error, ValueError):
+            pass
+
+    def _read_counted(offset: int) -> tuple[str | None, int]:
+        if offset + 2 > len(data):
+            return None, offset
+        count = struct.unpack_from("<H", data, offset)[0]
+        start = offset + 2
+        return data[start:start + count * 2].decode("utf-16-le", errors="replace"), start + count * 2
+
+    try:
+        if flags & 0x04:  # HasName
+            _, pos = _read_counted(pos)
+        if flags & 0x08:  # HasRelativePath
+            result["relative"], pos = _read_counted(pos)
+        if flags & 0x10:  # HasWorkingDir
+            result["working_dir"], pos = _read_counted(pos)
+    except struct.error:
+        pass
+    return result
+
+
 def _lnk_target(lnk_path: str, preferred: str | None = None) -> str | None:
-    """从 .lnk 文件中尽力提取目标路径（UTF-16LE 或 ANSI 字符串）。"""
+    """从 .lnk 文件中提取目标路径（优先按 MS-SHLLINK 结构解析，字节扫描仅作兜底）。"""
     try:
         with open(lnk_path, "rb") as handle:
             data = handle.read()
+        structured: list[str] = []
+
+        def _add(bucket: list[str], value: str | None) -> None:
+            if not value:
+                return
+            candidate = os.path.normpath(value)
+            if len(candidate) >= 3 and candidate not in bucket:
+                bucket.append(candidate)
+
+        parsed = _parse_lnk(data)
+        _add(structured, parsed.get("target"))
+        if parsed.get("target") and not os.path.isabs(parsed["target"]):
+            # 相对 LinkInfo 目标按快捷方式所在目录解析
+            _add(structured, os.path.join(os.path.dirname(os.path.abspath(lnk_path)), parsed["target"]))
+        relative = parsed.get("relative")
+        if relative:
+            _add(structured, os.path.join(os.path.dirname(os.path.abspath(lnk_path)), relative))
+        candidates = list(structured)
+
+        # 兜底：旧式字节扫描（UTF-16LE 与系统 ANSI 代码页，不再固定 cp1252）
         pattern = r"[A-Za-z]:\\[^\x00-\x1f\"<>|]{1,400}"
-        candidates: list[str] = []
-        for encoding in ("utf-16-le", "cp1252"):
-            text = data.decode(encoding, errors="ignore")
+        for encoding in ("utf-16-le", "mbcs", "cp1252"):
+            try:
+                text = data.decode(encoding, errors="ignore")
+            except LookupError:
+                continue
             for match in re.findall(pattern, text):
-                candidate = os.path.normpath(match.split("\x01")[0].rstrip(" \x00"))
-                if len(candidate) >= 3 and candidate not in candidates:
-                    candidates.append(candidate)
+                _add(candidates, match.split("\x01")[0].rstrip(" \x00"))
         if not candidates:
             return None
         if preferred:
             for candidate in candidates:
                 if _same_path(candidate, preferred):
                     return candidate
+        if structured:
+            return structured[0]
         return max(candidates, key=len)
     except Exception:
         return None
@@ -191,10 +303,15 @@ def _link_points_to(link_path: str, target_path: str) -> bool:
             with open(link_path, "rb") as handle:
                 data = handle.read()
             normalized = os.path.normpath(target_path)
-            return (
-                _utf16le(normalized).lower() in data.lower()
-                or normalized.lower().encode("cp1252", errors="ignore") in data.lower()
-            )
+            if _utf16le(normalized).lower() in data.lower():
+                return True
+            for encoding in ("mbcs", "cp1252"):
+                try:
+                    if normalized.lower().encode(encoding, errors="ignore") in data.lower():
+                        return True
+                except LookupError:
+                    continue
+            return False
         except Exception:
             return False
     got = _junction_target(link_path)
@@ -275,22 +392,25 @@ def create_shortcut(lnk_path: str, target_path: str) -> None:
     if parent and not os.path.isdir(parent):
         os.makedirs(parent, exist_ok=True)
 
-    def ps_quote(value: str) -> str:
-        return "'" + value.replace("'", "''") + "'"
-
     work_dir = target if os.path.isdir(target) else os.path.dirname(target)
+    # 路径经环境变量传给 PowerShell，而不是拼进脚本字符串：
+    # 文件名中的单引号/弯引号（PowerShell 也视为引号）不会破坏脚本或被当作命令执行。
+    env = os.environ.copy()
+    env["ADM_LNK"] = lnk
+    env["ADM_TARGET"] = target
+    env["ADM_WORKDIR"] = work_dir
     script = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut({ps_quote(lnk)}); "
-        f"$sc.TargetPath = {ps_quote(target)}; "
-        f"$sc.WorkingDirectory = {ps_quote(work_dir)}; "
+        "$sc = $ws.CreateShortcut($env:ADM_LNK); "
+        "$sc.TargetPath = $env:ADM_TARGET; "
+        "$sc.WorkingDirectory = $env:ADM_WORKDIR; "
         "$sc.Save()"
     )
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
          "-Command", script],
         capture_output=True, text=True, errors="replace",
-        creationflags=CREATE_NO_WINDOW, timeout=60,
+        creationflags=CREATE_NO_WINDOW, timeout=60, env=env,
     )
     if proc.returncode != 0 or not os.path.isfile(lnk):
         raise RuntimeError(T(
