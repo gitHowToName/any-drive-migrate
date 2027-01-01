@@ -21,7 +21,7 @@ from .links import _link_points_to
 from .paths import norm
 from .state import _log
 from .variants import (
-    _apply_reverse_replacements, _build_variant_matcher, _replace_text,
+    _apply_reverse_replacements, _build_variant_matcher, _path_variants, _replace_text,
 )
 
 _SHORTCUT_FIELDS = ("TargetPath", "WorkingDirectory", "Arguments", "IconLocation")
@@ -195,6 +195,15 @@ def _plan_reference_changes(
     changes: dict[str, list[dict]] = {"env": [], "registry": [], "config": []}
     if not variants or not pattern:
         return changes
+    # 正向精确变体对应的新路径：回滚时据此保持同样的精确边界，避免多替换未迁移子路径
+    normal_keys = set()
+    for old, new in pairs:
+        normal_keys.update(_path_variants(old, new))
+    exact_new_keys: set[str] = set()
+    for old, new in (exact_pairs or []):
+        for key, value in _path_variants(old, new).items():
+            if key not in normal_keys:
+                exact_new_keys.add(value.lower())
     seen_reg: set[tuple[str, str, str]] = set()
     seen_files: set[str] = set()
     for hit in hits:
@@ -257,6 +266,9 @@ def _plan_reference_changes(
                 planned = _plan_shortcut_change(lnk_path, variants, pattern)
                 if planned:
                     changes.setdefault("shortcut", []).append(planned)
+    for items in changes.values():
+        for entry in items:
+            entry["exact_new_keys"] = sorted(exact_new_keys)
     return changes
 
 
@@ -358,7 +370,9 @@ def _restore_snapshots(snapshots: dict, log_fn=None) -> int:
             if not text:
                 raise RuntimeError(T("配置文件无法解码，无法安全还原",
                                      "Cannot decode config file; unsafe to restore"))
-            old_text = _apply_reverse_replacements(text, item["replacements"])
+            old_text = _apply_reverse_replacements(
+                text, item["replacements"], item.get("exact_new_keys") or (),
+            )
             new_raw = _encode_text(old_text, encoding or item.get("encoding", "utf-8"))
             if hashlib.sha256(new_raw).hexdigest() != item["original_sha256"]:
                 raise RuntimeError(T("还原后内容校验不匹配，跳过以防破坏文件",
@@ -389,7 +403,9 @@ def _restore_snapshots(snapshots: dict, log_fn=None) -> int:
             if not fields:
                 raise RuntimeError(T("无法读取快捷方式字段", "Cannot read shortcut fields"))
             original = {
-                key: _apply_reverse_replacements(value, item["replacements"])
+                key: _apply_reverse_replacements(
+                    value, item["replacements"], item.get("exact_new_keys") or (),
+                )
                 for key, value in fields.items()
             }
             _rewrite_shortcut_fields(path, original)

@@ -149,7 +149,7 @@ RUN-CLI.cmd cleanup --confirm --permanent
 4. **冲突阻断**：拒绝父子路径重叠、目标落在源目录内、目标已存在等危险计划；多选按降序 cutover，避免父子项互相覆盖。
 5. **状态与快照**：预检通过后、复制开始前记录 `state.json`（预检失败不会覆盖上一次成功迁移的状态），保存路径映射、备份位置与引用修改前后 SHA256，供后续校验、增量同步与回滚使用。
 6. **清理多重护栏**：`cleanup` 默认只做预演；必须显式加 `--confirm`，并核对备份目录存在且状态匹配后才允许清理。默认移入回收站；加 `--permanent` 或在 GUI 中选择永久清除时会二次确认并立即释放空间。
-7. **隐私与自测**：发布前运行 `python tools/privacy_check.py`（或 `RUN-CLI.cmd privacy`）检查真实身份信息；`python tools/selftest.py`（或 `RUN-CLI.cmd selftest`）在隔离沙箱中验证 256 项核心、统计、清理、加固与启动器断言，不触碰任何真实数据。
+7. **隐私与自测**：发布前运行 `python tools/privacy_check.py`（或 `RUN-CLI.cmd privacy`）检查真实身份信息；`python tools/selftest.py`（或 `RUN-CLI.cmd selftest`）在隔离沙箱中验证 262 项核心、统计、清理、加固与启动器断言，不触碰任何真实数据。
 
 ---
 

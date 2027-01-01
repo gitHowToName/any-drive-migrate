@@ -170,8 +170,17 @@ def _replace_text(
     return pattern.sub(_sub, text), replacements
 
 
-def _apply_reverse_replacements(text: str, replacements: list[list[str]]) -> str:
-    """回滚：单次合并正则 + 词/分隔符边界映射，避免子串误替换。"""
+def _apply_reverse_replacements(
+    text: str,
+    replacements: list[list[str]],
+    exact_keys: Iterable[str] = (),
+) -> str:
+    """回滚：单次合并正则 + 词/分隔符边界映射，避免子串误替换。
+
+    exact_keys 是正向「仅精确匹配」变体对应的新路径（小写），回滚时同样只精确匹配，
+    与 _build_variant_matcher 的正向边界保持一致；旧版 state.json 无该字段时按普通
+    边界处理，并由 original_sha256 哈希兜底。
+    """
     mapping: dict[str, str] = {}
     for old_seg, new_seg in replacements:
         if not new_seg:
@@ -181,7 +190,7 @@ def _apply_reverse_replacements(text: str, replacements: list[list[str]]) -> str
             mapping[key] = str(old_seg)
     if not mapping:
         return text
-    pattern = _combined_pattern(list(mapping.keys()))
+    pattern = _combined_pattern(list(mapping.keys()), exact_keys)
 
     def _sub(match: re.Match) -> str:
         return mapping.get(match.group(0).lower(), match.group(0))

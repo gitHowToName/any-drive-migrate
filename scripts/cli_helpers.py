@@ -109,7 +109,14 @@ def load_plan_file(path: str) -> Any:
         data = json.load(fh)
     if not isinstance(data, dict):
         raise ValueError(t("plan_invalid"))
-    return build_plan(data)
+    plan = build_plan(data)
+    # 计划文件可手工编写，加载时即做完整校验（选中项须位于 root 下、无重复/父子重叠），
+    # 避免 preflight / migrate 用非 strict pairs 对 root 之外的任意路径发起迁移。
+    try:
+        plan.validate()
+    except ValueError as exc:
+        raise ValueError(f"{t('plan_invalid')}: {exc}") from exc
+    return plan
 
 
 def _norm(path: Any) -> str:

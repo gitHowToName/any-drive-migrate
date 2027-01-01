@@ -21,7 +21,7 @@ from .links import (
     _get_reparse_tag, _link_path_for, _link_points_to, create_junction,
     create_shortcut, remove_reparse_point,
 )
-from .models import CheckResult, MigrationPlan, _has_parent_child_overlap
+from .models import CheckResult, MigrationPlan, SelectionItem, _has_parent_child_overlap
 from .paths import _path_size_quick_info, format_size, get_drive_free_bytes, is_same_or_child, norm
 from .refs import (
     _apply_reference_changes, _plan_reference_changes, _restore_snapshots,
@@ -78,6 +78,32 @@ def _root_reference_pair(plan: MigrationPlan) -> tuple[str, str] | None:
     if _is_broad_root(root):
         return None
     return root, target_root
+
+
+def _plan_from_state(state: dict) -> MigrationPlan:
+    """依据 state.json 重建与已迁移记录一致的计划，避免 resync 混用当前浏览根。"""
+    saved = state.get("plan") if isinstance(state.get("plan"), dict) else {}
+    root = str(saved.get("root") or state.get("root") or "")
+    target_root = str(saved.get("target_root") or state.get("target_root") or "")
+    selections: list[SelectionItem] = []
+    for old, new in state.get("pairs", []):
+        old_s, new_s = str(old), str(new)
+        try:
+            rel = os.path.relpath(new_s, target_root) if target_root else os.path.basename(old_s)
+        except ValueError:
+            rel = os.path.basename(old_s)
+        selections.append(SelectionItem(
+            source=old_s, relative=rel, is_dir=os.path.isdir(new_s) if new_s else False,
+        ))
+    return MigrationPlan(
+        root=root,
+        target_root=target_root,
+        selections=selections,
+        strategy=str(saved.get("strategy") or state.get("strategy") or "rewrite"),
+        create_junction=bool(saved.get("create_junction", state.get("create_junction", True))),
+        rewrite_refs=bool(saved.get("rewrite_refs", state.get("rewrite_refs", True))),
+        extra_roots=list(saved.get("extra_roots") or state.get("extra_roots") or []),
+    )
 
 
 def _reference_scope(
@@ -648,11 +674,14 @@ class Migrator:
         if self.state.get("status") not in ("migrated", "partial", "applying_refs"):
             raise RuntimeError(T("当前没有已完成的迁移状态，无法执行 resync",
                                  "No completed migration state; resync unavailable"))
+        # 以 state.json 重建计划：即使 CLI/GUI 用不同浏览根调用 resync，
+        # 引用范围与最终校验仍严格对应这一次迁移记录。
+        state_plan = _plan_from_state(self.state)
+        self.plan = state_plan
         if self.plan.strategy != "rewrite" or not self.plan.rewrite_refs:
             self._log(T("当前策略不要求改写引用，resync 跳过",
                         "Current strategy does not rewrite references; resync skipped"))
             return verify_plan(self.plan)
-        pairs = [(str(a), str(b)) for a, b in self.state.get("pairs", [])] or self.plan.pairs()
         ref_pairs, exact_pairs = _reference_scope(self.plan)
         exact_paths = [old for old, _new in exact_pairs]
         hits = scan_dependencies(

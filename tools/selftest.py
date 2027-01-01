@@ -1113,6 +1113,64 @@ def test_launchers() -> None:
     SUITE.end_group()
 
 
+def test_decision_backlog(sandbox: Path) -> None:
+    """二轮复审遗留决策项的落地回归。"""
+    SUITE.begin("复审遗留项加固 / Review backlog hardening")
+
+    # 1) 正向与回滚的精确边界对称
+    exact_root = str(sandbox / "ExactRoot")
+    exact_new = str(sandbox / "ExactNew")
+    child_old = os.path.join(exact_root, "plugins")
+    child_new = str(sandbox / "ExactNew" / "PluginsOnly")
+    v3, p3 = mcore._build_variant_matcher([(child_old, child_new)], [(exact_root, exact_new)])
+    untouched_child = os.path.join(exact_root, "Other")
+    exact_text = f"root={exact_root}; child={child_old}; other={untouched_child}"
+    r3, reps3 = mcore._replace_text(exact_text, v3, p3)
+    exact_keys = {value.lower() for value in mcore._path_variants(exact_root, exact_new).values()}
+    SUITE.eq(r3, f"root={exact_new}; child={child_new}; other={untouched_child}",
+             "exact_pairs 正向仅替换浏览根本身")
+    SUITE.eq(mcore._apply_reverse_replacements(r3, reps3, exact_keys), exact_text,
+             "回滚 exact_keys 精确还原")
+    SUITE.eq(mcore._apply_reverse_replacements(exact_new + "\\Other", reps3, exact_keys),
+             exact_new + "\\Other", "回滚 exact_keys 不误改未迁移子路径")
+
+    # 2) CLI 计划文件加载即完整校验（拒绝 root 之外的 source）
+    import scripts.cli_helpers as cli_helpers
+    plan_path = sandbox / "outside_root_plan.json"
+    plan_data = {
+        "root": str(sandbox / "Root"),
+        "target_root": str(sandbox / "Target"),
+        "selections": [{"source": str(sandbox / "Elsewhere" / "file.txt"), "relative": "file.txt"}],
+    }
+    plan_path.write_text(json.dumps(plan_data, ensure_ascii=False), encoding="utf-8")
+    try:
+        cli_helpers.load_plan_file(str(plan_path))
+        SUITE.check(False, "CLI 计划文件拒绝 root 之外的 source")
+    except ValueError:
+        SUITE.check(True, "CLI 计划文件拒绝 root 之外的 source")
+
+    # 3) resync 以 state.json 重建计划，不受当前浏览根影响
+    import core.migrator as core_migrator
+    pairs = [(str(sandbox / "Root" / "App"), str(sandbox / "Target" / "App"))]
+    state = {
+        "status": "migrated",
+        "root": str(sandbox / "Root"),
+        "target_root": str(sandbox / "Target"),
+        "pairs": pairs,
+        "strategy": "rewrite",
+        "rewrite_refs": True,
+        "extra_roots": [str(sandbox / "Extra")],
+    }
+    rebuilt = core_migrator._plan_from_state(state)
+    SUITE.eq(rebuilt.pairs(), pairs, "resync 重建的计划与 state.pairs 一致")
+    SUITE.eq(
+        (rebuilt.root, rebuilt.target_root, rebuilt.strategy, rebuilt.extra_roots),
+        (state["root"], state["target_root"], "rewrite", [str(sandbox / "Extra")]),
+        "resync 重建的计划保留 root/target_root/策略/额外扫描根",
+    )
+    SUITE.end_group()
+
+
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
@@ -1130,6 +1188,7 @@ def main() -> int:
         test_junction_safety(sandbox)
         test_end_to_end_migration(sandbox)
         test_hardening(sandbox)
+        test_decision_backlog(sandbox)
     except Exception as exc:
         SUITE.check(False, f"自测执行异常: {type(exc).__name__}: {exc}")
     finally:
